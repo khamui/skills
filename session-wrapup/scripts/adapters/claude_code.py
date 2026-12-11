@@ -214,25 +214,25 @@ def load(path, with_subagents=True):
     """Parse one Claude Code session log into a normalized Session."""
     events, pending, seen_msgs = [], {}, set()
     s = {"agent": AGENT, "agent_version": None, "session_id": os.path.basename(path)[:-len(".jsonl")],
-         "source": path, "cwd": None, "branch": None, "model": None, "provider": "anthropic",
-         "resumed": False}
-    uuids, first_parent = set(), None
+         "source": path, "cwd": None, "branch": None, "model": None, "provider": None,
+         "resumed": False, "logged_cost": None}
 
     for e in _lines(path):
         t = e.get("type")
-        if e.get("uuid"):
-            uuids.add(e["uuid"])
         if t == "derived-from":
             for d in e.get("sessions") or []:
                 if d.get("id") != s["session_id"] and d.get("via") != "compact":
                     s["resumed"] = True
+        if t == "cost-state" and isinstance(e.get("totalCostUSD"), (int, float)):
+            # Claude Code's own running cost for this session; the last entry is the latest total.
+            s["logged_cost"] = {"total": e["totalCostUSD"],
+                                "by_model": {m: u.get("costUSD") for m, u in (e.get("modelUsage") or {}).items()},
+                                "unknown_model_cost": bool(e.get("hasUnknownModelCost"))}
         if t not in ("user", "assistant", "system") or not e.get("timestamp"):
             continue
         if e.get("isSidechain"):
             continue
         ts = parse_iso(e["timestamp"])
-        if first_parent is None and t in ("user", "assistant"):
-            first_parent = e.get("parentUuid") or ""
         s["agent_version"] = s["agent_version"] or e.get("version")
         s["cwd"] = s["cwd"] or e.get("cwd")
         if not s["branch"] and e.get("gitBranch") and e.get("gitBranch") != "HEAD":
@@ -309,8 +309,6 @@ def load(path, with_subagents=True):
                 pending[b.get("id")] = ev
                 events.append(ev)
 
-    if first_parent and first_parent not in uuids:
-        s["resumed"] = True
     models = [ev["model"] for ev in events if ev["kind"] == "request" and ev.get("model")]
     s["model"] = max(set(models), key=models.count) if models else None
     s["events"] = events

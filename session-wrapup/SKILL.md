@@ -16,7 +16,7 @@ Run `wrapup list`, or `wrapup list <argument>` if the user passed one (`#214`, a
 
 Ask which one to wrap up:
 
-- With a question tool (AskUserQuestion, `question`): offer up to 3 rows as options, ★ rows first. Label `#n title`, description `agent · model · branch · last active · duration`. If exactly one ★ row exists, put it first and mark it "(Recommended)". The user types any other row number via "Other". Skip rows marked "(active now)": that is most likely this wrap-up session.
+- With a question tool (AskUserQuestion, `question`): offer up to 3 rows as options, ★ rows first. Label `#n title`, description `agent · model · branch · last active · duration`. If exactly one ★ row is not marked "(active now)", put it first and mark it "(Recommended)". The user types any other row number via "Other". "(active now)" means the session had activity in the last 2 minutes; this wrap-up session can be one of them.
 - Without one: show the table and ask for a number.
 
 The chosen row number is the `<selector>`. If the argument matched exactly one row, use it without asking.

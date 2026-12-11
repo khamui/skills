@@ -96,8 +96,12 @@ def agent_card(r):
     a = r["agent_card"]
     chips = "".join('<span class="chip %s">%s</span>' % ("on" if c["used"] else "off", e(c["name"]))
                     for c in a["chips"]) or '<span class="faint" style="font-size:11px">no differing features</span>'
-    instr = " · ".join("%s %s" % (i["file"] if i["scope"] == "project" else "global " + i["file"],
-                                  "(%s tok)" % fmt_tokens(i["tokens"])) for i in a["instructions"]) or "none"
+    instr = " · ".join("%s (%s chars%s)" % (i["file"] if i["scope"] == "project" else "global " + i["file"],
+                                             fmt_tokens(i["chars"]), "" if i["scope"] == "project" else ", read now")
+                       for i in a["instructions"]) or "none"
+    version = a.get("version") or ""
+    if version and a.get("version_source") == "installed now":
+        version += " (installed now)"
     return (
         '<section class="card"><div style="display:flex;justify-content:space-between;align-items:baseline">'
         '<h2>Agent</h2><span class="faint" style="font-size:11px"><span style="display:inline-block;width:8px;'
@@ -105,7 +109,7 @@ def agent_card(r):
         '<div class="big">%s %s</div>'
         '<div style="display:flex;flex-wrap:wrap;gap:4px">%s</div>'
         '<div class="mono muted" style="font-size:11px">instructions: %s</div></section>'
-        % (e(a["name"]), mono(e(a.get("version") or ""), "muted").replace(
+        % (e(a["name"]), mono(e(version), "muted").replace(
             'class="mono muted"', 'class="mono muted" style="font-size:13px;font-weight:400"'),
            chips, e(instr)))
 
@@ -126,7 +130,7 @@ def model_card(r):
     if m.get("cost") is None:
         cost = "—"
     elif m.get("cost_source") == "api-price":
-        cost = "≈ $%.2f API price" % m["cost"]
+        cost = "≈ $%.2f models.dev price" % m["cost"]
     else:
         cost = "$%.2f" % m["cost"]
     via = (' <span style="font-size:12px;font-weight:400" class="muted">via %s</span>' % e(m["provider_name"])
@@ -249,7 +253,7 @@ def subagents(r):
                e(_cost_str(x.get("cost")))))
     costs = [x["cost"] for x in subs if x.get("cost") is not None]
     approx = any(x.get("cost_source") == "api-price" for x in subs)
-    total = (" · " + _cost_str(sum(costs), approx) + (" API price" if approx else "")) if costs else ""
+    total = (" · " + _cost_str(sum(costs), approx) + (" models.dev price" if approx else "")) if costs else ""
     summary = "%s · %s · %s%s" % (
         _plural(len(subs), "subagent"), _plural(sum(x.get("tool_calls", 0) for x in subs), "tool call"),
         fmt_duration(sum(x.get("duration") or 0 for x in subs)), total)

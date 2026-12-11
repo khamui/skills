@@ -42,33 +42,29 @@ def catalogue(path=None, offline=False):
 
 
 def find(cat, provider, model):
-    """Look up a model: exact provider first, then any provider by id or id suffix."""
-    if not model:
+    """The models.dev entry for exactly this provider + model, or None. No guessing across providers."""
+    if not provider or not model:
         return None
-    if provider in cat and model in cat[provider]["models"]:
-        return dict(cat[provider]["models"][model], provider=provider)
-    short = model.split("/")[-1]
-    for pref in ("anthropic", "openai", "google", "openrouter"):
-        if pref in cat:
-            for mid in (model, short):
-                if mid in cat[pref]["models"]:
-                    return dict(cat[pref]["models"][mid], provider=pref)
-    for pid, prov in cat.items():
-        for mid, m in prov["models"].items():
-            if mid == model or mid.split("/")[-1] == short:
-                return dict(m, provider=pid)
-    return None
+    entry = (cat.get(provider) or {}).get("models", {}).get(model)
+    return dict(entry, provider=provider) if entry else None
 
 
 def provider_name(cat, pid):
     return (cat.get(pid) or {}).get("name") or pid
 
 
+PRICED = (("input", "input"), ("output", "output"), ("cache_read", "cache_read"), ("cache_write", "cache_write"))
+
+
 def request_cost(spec, r):
-    """USD for one request from per-million prices, or None if unpriced."""
+    """USD for one request from per-million prices, or None when any used token kind has no price."""
     c = (spec or {}).get("cost")
     if not c:
         return None
-    return (r["input"] * (c.get("input") or 0) + r["output"] * (c.get("output") or 0)
-            + r["cache_read"] * (c.get("cache_read") or c.get("input") or 0)
-            + r["cache_write"] * (c.get("cache_write") or c.get("input") or 0)) / 1_000_000
+    total = 0.0
+    for tokens_key, price_key in PRICED:
+        if r[tokens_key]:
+            if c.get(price_key) is None:
+                return None
+            total += r[tokens_key] * c[price_key]
+    return total / 1_000_000

@@ -6,6 +6,7 @@ Visual target: [reference.html](reference.html). Match its layout and density.
 
 ## 1. Principles
 
+- **Facts only.** Show what a log, git or a public list states. Nothing is inferred or guessed: when a value isn't recorded, show "—" or leave it out.
 - **Facts first.** Everything except one label (**Direction change**) comes from git, the session log, local files and models.dev. No scores, verdicts or prose.
 - **Minimal tokens.** Scripts do all extraction and rendering. The model only labels **Question pairs**. The model never writes HTML.
 - **Run in a new session.** The user starts a fresh session in the repo and runs `/session-wrapup`. The recorded **Session** is never modified.
@@ -60,7 +61,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 | Code changes | `git diff --numstat` / `--name-status` / hunks for `base..head`, always excluding `.session-wrapups/`. |
 | Base / head | Base = `git merge-base <default branch> <branch>`; head = the branch's last commit. `--base` / `--head` override. |
 | Ticket | `#<n>` in the first prompt. If `origin` is on github.com: `gh issue view <n> --json title,body,labels,createdAt`. If GitLab (host contains "gitlab" or glab knows it): `glab issue view <n> -F json`. Record the fetch time. CLI missing or not logged in → omit the block and add a footer note. |
-| Model specs | models.dev `api.json`, cached in `~/.cache/session-wrapup/models.json` and refreshed when older than 7 days. Fields: context window, max output, prices. |
+| Model specs | models.dev `api.json`, cached in `~/.cache/session-wrapup/models.json` and refreshed when older than 7 days. Fields: context window, max output, prices. Used only for an exact match of the provider *named in the log* + model id; no fallback to other providers or similar model names. |
 | Project facts | At Base, via `git ls-files` / `git show`. Stack-independent (section 6). |
 
 ## 5. Session boundaries and flags
@@ -68,7 +69,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 - A Session is one log file / one OpenCode session id. Multi-Session Runs are not merged.
 - If the user ran `/session-wrapup` inside the recorded Session, cut it at that message.
 - Header flags:
-  - **resumed**: the log starts with history from an earlier session
+  - **resumed**: the log records it (Claude Code `derived-from` another session, not via compaction; OpenCode `parentID` / `fork`)
   - **N files uncommitted, not included**: the working tree is dirty when the wrap-up runs
   - **N commits outside session**: commits in `base..head` with a commit time outside the Session's start–end window
 
@@ -87,14 +88,19 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 
 **Agent card**
 - Name + version.
-- Feature chips = features this agent has that the other agent in `agent-features.json` does not. Filled = used in this Session (detected by each feature's rule against tool names / event types); outlined = available, unused.
-- Instructions: project file (`CLAUDE.md` / `AGENTS.md`, read at Base) and global file (`~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, read from disk), each with its size in tokens (chars / 4).
+- Feature chips = features this agent has that the other agent in `agent-features.json` does not. Filled = used in this Session (detected by each feature's rule against tool names / agent names); outlined = available, unused. Only features whose use is visible in a log are listed, so "unused" is always a fact.
+- Instructions: project file (`CLAUDE.md` / `AGENTS.md`, read at Base) and global file (`~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, read from disk), each with its size in characters. Global files are read when the wrap-up runs and marked "read now".
 
 **Model card** (fixed set)
-- Model id + provider.
-- Peak context vs. window (bar). Peak = max over main-session requests of input + cache read + cache write.
+- Model id + provider. The provider comes from the log (OpenCode `providerID`); Claude Code logs don't name one, so none is shown.
+- Agent version from the log; if the log has none (OpenCode v2), the installed version marked "installed now".
+- Peak context vs. window (bar; window only from an exact models.dev match, else the peak alone). Peak = max over main-session requests of input + cache read + cache write.
 - Tokens in, out, cache read (main + subagents).
-- Cost: OpenCode's logged cost if present and non-zero, else tokens × models.dev price, labelled "≈ $x API price".
+- Cost, first that applies:
+  1. The agent's own figure: Claude Code's last `cost-state` `totalCostUSD` (unless `hasUnknownModelCost`), or the sum of OpenCode's per-message `cost` when above 0.
+  2. Tokens × the exact models.dev price for the logged provider + model, labelled "≈ $x models.dev price". If any token kind used has no listed price, there is no estimate.
+  3. Otherwise "—". Local and private providers have no public price and are never priced by similarity.
+- Subagent cost follows the same rules per subagent; Claude Code records cost per model, not per subagent, so its subagent rows show "—".
 
 **Session card**
 - Total duration (first to last event, before any cut).

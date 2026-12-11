@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import analyze  # noqa: E402
+import models  # noqa: E402
 import wrapup  # noqa: E402
 from adapters import claude_code, opencode  # noqa: E402
 
@@ -158,6 +159,41 @@ class ClaudeAdapterTest(unittest.TestCase):
         runs = analyze.test_runs(self.s["events"])
         self.assertEqual((runs["unit"]["runner"], runs["unit"]["passed"], runs["unit"]["total"]), ("Vitest", 23, 24))
         self.assertEqual((runs["e2e"]["runner"], runs["e2e"]["passed"], runs["e2e"]["total"]), ("Playwright", 54, 54))
+
+
+class FactsOnlyTest(unittest.TestCase):
+    CAT = {"anthropic": {"name": "Anthropic", "models": {"claude-opus-5-5": {
+               "limit": {"context": 1000000}, "cost": {"input": 4, "output": 20, "cache_read": 0.2}}}},
+           "lyceum": {"name": "Lyceum", "models": {"qwen/qwen3.8-27b": {"cost": {"input": 1, "output": 1}}}}}
+
+    def test_model_lookup_is_exact(self):
+        self.assertIsNone(models.find(self.CAT, "ollama", "qwen3.8-27b"))
+        self.assertIsNone(models.find(self.CAT, "ollama", "qwen/qwen3.8-27b"))
+        self.assertIsNone(models.find(self.CAT, None, "claude-opus-5-5"))
+        self.assertEqual(models.find(self.CAT, "anthropic", "claude-opus-5-5")["provider"], "anthropic")
+
+    def test_missing_price_component_means_unpriced(self):
+        spec = models.find(self.CAT, "anthropic", "claude-opus-5-5")
+        r = {"input": 1_000_000, "output": 0, "cache_read": 0, "cache_write": 0}
+        self.assertEqual(models.request_cost(spec, r), 4)
+        self.assertIsNone(models.request_cost(spec, dict(r, cache_write=10)))  # no cache_write price listed
+
+    def test_claude_code_logged_cost(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "c.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                for l in claude_log("/repo")[:3]:
+                    f.write(json.dumps(l) + "\n")
+                f.write(json.dumps({"type": "cost-state", "totalCostUSD": 1.25, "hasUnknownModelCost": False,
+                                    "modelUsage": {"claude-opus-5-5": {"costUSD": 1.25}}}) + "\n")
+            s = claude_code.load(path)
+            self.assertIsNone(s["provider"])
+            card = wrapup._model_card(s, self.CAT, analyze.tokens(s))
+            self.assertEqual((card["cost"], card["cost_source"], card["provider_name"], card["context_window"]),
+                             (1.25, "log", None, None))
+        finally:
+            shutil.rmtree(tmp)
 
 
 class AnalyzeTest(unittest.TestCase):
@@ -314,8 +350,8 @@ class EndToEndTest(unittest.TestCase):
             {"id": "ses_w", "title": "Session wrap-up", "start": now, "last": now, "directory": self.root}]
         sessions, hidden, notes = wrapup.discover(self.root)
         by_id = {s["id"]: s for s in sessions}
-        self.assertEqual(sorted(by_id), ["abc", "ses_x", "sub1"])
-        self.assertEqual(hidden, 2)
+        self.assertEqual(sorted(by_id), ["abc", "ses_w", "ses_x", "sub1"])  # OpenCode: never hidden by title
+        self.assertEqual(hidden, 1)  # only the Claude session whose first prompt is /session-wrapup
         self.assertEqual(by_id["sub1"]["title"], "Subfolder fix")
         self.assertEqual(by_id["ses_x"]["branch"], "T214-claude")  # from the reflog: checked out before it ran
         self.assertEqual([s["id"] for s in sessions][-1], "sub1")  # not on the current branch -> last
@@ -324,7 +360,8 @@ class EndToEndTest(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             wrapup.main(["list"])
-        self.assertIn("2 wrap-up sessions hidden", out.getvalue())
+        self.assertIn("1 wrap-up session hidden", out.getvalue())
+        self.assertIn("(active now)", out.getvalue())
         self.assertIn("Playwright E2E", out.getvalue())
 
     def test_collect_label_render(self):
@@ -341,7 +378,8 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual([f["name"] for f in p["frameworks"]], ["Angular", "TypeScript"])
         self.assertEqual((p["unit_tests"]["files"], p["unit_tests"]["cases"]), (1, 2))
         self.assertFalse(p["e2e_tests"]["configured"])  # measured at Base
-        self.assertEqual(rec["agent_card"]["instructions"][0], {"scope": "project", "file": "CLAUDE.md", "tokens": 100})
+        self.assertEqual(rec["agent_card"]["instructions"][0], {"scope": "project", "file": "CLAUDE.md", "chars": 400})
+        self.assertEqual((rec["model_card"]["provider"], rec["model_card"]["cost"]), (None, None))  # nothing logged
         self.assertIn("ticket #214", " ".join(rec["notes"]))  # no remote -> note, no ticket
         pairs = json.loads(read(os.path.join(d, "T214-claude.pairs.json")))
         with open(os.path.join(d, "T214-claude.labels.json"), "w", encoding="utf-8") as f:

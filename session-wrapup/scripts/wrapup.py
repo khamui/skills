@@ -64,9 +64,6 @@ def discover(root):
             if o["directory"] and not any(_inside(o["directory"], r) for r in [root] + trees):
                 continue
             title = o["title"] or ""
-            if WRAPUP_TITLE.search(title):
-                hidden += 1
-                continue
             sessions.append({"agent": "opencode", "id": o["id"], "title": title, "first_prompt": "",
                              "branch": history.at(o["start"]), "model": None, "start": o["start"],
                              "last": o["last"] or o["start"], "ref": {"agent": "opencode", "id": o["id"]}})
@@ -80,9 +77,6 @@ def discover(root):
         s["active"] = bool(s["last"] and now - s["last"] < ACTIVE_SECONDS)
     sessions.sort(key=lambda s: (not s["current_branch"], -(s["last"] or 0)))
     return sessions, hidden, notes
-
-
-WRAPUP_TITLE = re.compile(r"session[- ]wrap-?up", re.I)
 
 
 def _label(s):
@@ -110,7 +104,8 @@ def _load(ref, root):
         raise SystemExit(
             "OpenCode session %s exported, but its format wasn't understood (no user messages found).\n"
             "Please report the output of: opencode session export %s | head -c 3000" % (ref["id"], ref["id"]))
-    s["agent_version"] = s.get("agent_version") or opencode.version()
+    if not s.get("agent_version"):
+        s["agent_version"], s["agent_version_source"] = opencode.version(), "installed now"
     return s
 
 
@@ -143,7 +138,7 @@ def _instructions(agent, root, base):
     home = os.path.expanduser("~")
 
     def size(text):
-        return round(len(text) / 4) if text is not None else None
+        return len(text) if text is not None else None
 
     def disk(path):
         try:
@@ -157,27 +152,28 @@ def _instructions(agent, root, base):
         for p in ("CLAUDE.md", ".claude/CLAUDE.md"):
             t = project.read_at(root, base, p)
             if t is not None:
-                out.append({"scope": "project", "file": p, "tokens": size(t)})
+                out.append({"scope": "project", "file": p, "chars": size(t)})
         g = disk(os.path.join(home, ".claude", "CLAUDE.md"))
         if g is not None:
-            out.append({"scope": "global", "file": "~/.claude/CLAUDE.md", "tokens": size(g)})
+            out.append({"scope": "global", "file": "~/.claude/CLAUDE.md", "chars": size(g)})
     else:
         for p in ("AGENTS.md", "CLAUDE.md"):
             t = project.read_at(root, base, p)
             if t is not None:
-                out.append({"scope": "project", "file": p, "tokens": size(t)})
+                out.append({"scope": "project", "file": p, "chars": size(t)})
                 break
         for p, label in ((os.path.join(home, ".config", "opencode", "AGENTS.md"), "~/.config/opencode/AGENTS.md"),
                          (os.path.join(home, ".claude", "CLAUDE.md"), "~/.claude/CLAUDE.md")):
             g = disk(p)
             if g is not None:
-                out.append({"scope": "global", "file": label, "tokens": size(g)})
+                out.append({"scope": "global", "file": label, "chars": size(g)})
                 break
     return out
 
 
 def _cost(reqs, s, cat, default_model=None):
-    """(USD, source): the agent's logged cost if any, else tokens x models.dev price."""
+    """(USD, source): the agent's logged cost if any, else tokens x the exact models.dev price
+    for the provider the log names. Without a logged provider there is no price."""
     logged = sum(r["cost"] for r in reqs if r.get("cost"))
     if logged:
         return logged, "log"
@@ -212,10 +208,15 @@ def _model_card(s, cat, tok):
     spec = models.find(cat, s.get("provider") or "", s.get("model"))
     main = [e for e in s["events"] if e["kind"] == "request"]
     reqs = main + [r for sub in s.get("subagents") or [] for r in sub.get("requests", [])]
-    cost, source = _cost(reqs, s, cat)
-    provider = (spec or {}).get("provider") or s.get("provider")
+    lc = s.get("logged_cost")
+    if lc and lc["total"] and not lc["unknown_model_cost"]:
+        cost, source = lc["total"], "log"
+    else:
+        cost, source = _cost(reqs, s, cat)
+    provider = s.get("provider")  # from the session log only
     return {"id": s.get("model"), "name": (spec or {}).get("name"), "provider": provider,
             "provider_name": models.provider_name(cat, provider) if provider else None,
+            "priced_by": "models.dev %s/%s" % (provider, s.get("model")) if spec else None,
             "context_window": ((spec or {}).get("limit") or {}).get("context"),
             "max_output": ((spec or {}).get("limit") or {}).get("output"),
             "peak_context": tok["peak_context"], "tokens": tok, "cost": cost, "cost_source": source}
@@ -259,6 +260,8 @@ def collect(args):
         tk, tnote = ticket.fetch(root, num, gitinfo.remote_url(root))
         if tnote:
             notes.append(tnote)
+    if s.get("cut") and s.get("logged_cost"):
+        notes.append("cost is the agent's session total and includes the part after /session-wrapup")
     pairs, qstats = analyze.questions(s["events"])
     card = features.chips(s)
     out_dir = os.path.join(root, gitinfo.OUT_DIR)
@@ -275,7 +278,8 @@ def collect(args):
                 "uncommitted_files": gitinfo.uncommitted(root)},
         "ticket": tk,
         "project": project.facts(root, base),
-        "agent_card": {"name": card["name"], "version": s.get("agent_version"), "chips": card["chips"],
+        "agent_card": {"name": card["name"], "version": s.get("agent_version"),
+                       "version_source": s.get("agent_version_source", "log"), "chips": card["chips"],
                        "features_checked_for": card["checked_version"],
                        "instructions": _instructions(s["agent"], root, base)},
         "model_card": _model_card(s, cat, tok),

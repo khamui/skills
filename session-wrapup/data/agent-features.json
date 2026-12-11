@@ -1,54 +1,35 @@
 {
-  "checked": {
-    "claude-code": "2.1.332",
-    "opencode": "2.4.1",
-    "date": "2026-12-11",
-    "sources": [
-      "https://code.claude.com/docs/en/tools-reference.md",
-      "https://opencode.ai/docs/tools/",
-      "https://opencode.ai/docs/agents/"
-    ]
-  },
+  "checked": {"claude-code": "2.1.332", "opencode": "2.4.1", "date": "2026-12-11", "sources": ["https://code.claude.com/docs/en/tools-reference.md", "https://opencode.ai/docs/tools/", "https://opencode.ai/docs/agents/"], "note": "Only features whose use is visible in a session log are listed."},
   "agents": {
-    "claude-code": {
-      "name": "Claude Code",
-      "features": [
-        {"name": "Subagents", "tools": ["Agent", "Task"]},
-        {"name": "Skills", "tools": ["Skill"]},
-        {"name": "Questions", "tools": ["AskUserQuestion"]},
-        {"name": "Web search", "tools": ["WebSearch", "WebFetch"]},
-        {"name": "Worktrees", "tools": ["EnterWorktree", "ExitWorktree"]},
-        {"name": "MCP", "tool_prefix": "mcp__"},
-        {"name": "Plan mode", "tools": ["EnterPlanMode", "ExitPlanMode"]},
-        {"name": "Task list", "tools": ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite"]},
-        {"name": "Background monitor", "tools": ["Monitor", "TaskStop"]},
-        {"name": "Agent teams", "tools": ["SendMessage", "ListAgents"]},
-        {"name": "Scheduled loops", "tools": ["CronCreate", "ScheduleWakeup"]},
-        {"name": "LSP", "tools": ["LSP"]},
-        {"name": "Notebook edit", "tools": ["NotebookEdit"]},
-        {"name": "Hooks"},
-        {"name": "Checkpoints / rewind"}
-      ]
-    },
-    "opencode": {
-      "name": "OpenCode",
-      "features": [
-        {"name": "Subagents", "tools": ["subagent", "task"]},
-        {"name": "Skills", "tools": ["skill"]},
-        {"name": "Questions", "tools": ["question"]},
-        {"name": "Web search", "tools": ["websearch", "webfetch"]},
-        {"name": "Worktrees", "tools": ["worktree_create", "worktree_list", "worktree_remove"]},
-        {"name": "MCP", "mcp": true},
-        {"name": "Plan mode", "agents": ["plan"]},
-        {"name": "Task list", "tools": ["todowrite", "todoread"]},
-        {"name": "Build agent", "agents": ["build"]},
-        {"name": "Custom agents", "custom_agents": true},
-        {"name": "Code Mode", "tools": ["execute"]},
-        {"name": "Multi-file patch", "tools": ["patch"]},
-        {"name": "Image generation", "tools": ["generate_image"]},
-        {"name": "Formatters"},
-        {"name": "Undo / redo"}
-      ]
-    }
+    "claude-code": {"name": "Claude Code", "features": [
+      {"name": "Subagents", "tools": ["Agent", "Task"]},
+      {"name": "Skills", "tools": ["Skill"]},
+      {"name": "Questions", "tools": ["AskUserQuestion"]},
+      {"name": "Web search", "tools": ["WebSearch", "WebFetch"]},
+      {"name": "Worktrees", "tools": ["EnterWorktree", "ExitWorktree"]},
+      {"name": "MCP", "tool_prefix": "mcp__"},
+      {"name": "Plan mode", "tools": ["EnterPlanMode", "ExitPlanMode"]},
+      {"name": "Task list", "tools": ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite"]},
+      {"name": "Background monitor", "tools": ["Monitor", "TaskStop"]},
+      {"name": "Agent teams", "tools": ["SendMessage", "ListAgents"]},
+      {"name": "Scheduled loops", "tools": ["CronCreate", "ScheduleWakeup"]},
+      {"name": "LSP", "tools": ["LSP"]},
+      {"name": "Notebook edit", "tools": ["NotebookEdit"]}
+    ]},
+    "opencode": {"name": "OpenCode", "features": [
+      {"name": "Subagents", "tools": ["subagent", "task"]},
+      {"name": "Skills", "tools": ["skill"]},
+      {"name": "Questions", "tools": ["question"]},
+      {"name": "Web search", "tools": ["websearch", "webfetch"]},
+      {"name": "Worktrees", "tools": ["worktree_create", "worktree_list", "worktree_remove"]},
+      {"name": "MCP", "mcp": true},
+      {"name": "Plan mode", "agents": ["plan"]},
+      {"name": "Task list", "tools": ["todowrite", "todoread"]},
+      {"name": "Build agent", "agents": ["build"]},
+      {"name": "Custom agents", "custom_agents": true},
+      {"name": "Code Mode", "tools": ["execute"]},
+      {"name": "Multi-file patch", "tools": ["patch"]},
+      {"name": "Image generation", "tools": ["generate_image"]}
+    ]}
   }
 }
