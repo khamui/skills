@@ -107,6 +107,12 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 - Every other pair is a `<details>`. The summary shows the time + the agent quote (or "You said: …"). The expanded view shows the user's answer (for Interjections: the agent's reply in between too).
 - Direction changes get a red left border + badge.
 
+**Subagents** (above Questions, omitted when none ran)
+- Summary: `N subagents · M tool calls · total duration · cost`.
+- Table, one row per subagent in start order: start, type + description, model, duration, tool calls, tokens in/out, cost. Type and description come from the spawning call (Claude Code `Agent` input / meta file, OpenCode `subagent` input); timing, tokens and tool calls from the subagent's own log. The prompt it was given is not shown.
+
+Times in the header, Questions and Subagents show the date too (`MM-DD HH:MM`) when the Session spans more than one day.
+
 **Files**: path, status (A/M/D/R), +, −; footer with totals and counts per status.
 
 **Diffs**

@@ -52,6 +52,10 @@ def claude_log(cwd, branch="T214-claude"):
     assistant(ts(8), "m3", [{"type": "tool_use", "id": "t2", "name": "Bash",
                              "input": {"command": "npx playwright test"}}])
     result(ts(9), "t2", "Running 54 tests using 4 workers\n  54 passed (1.2m)\n")
+    assistant(ts(9, 30), "m3b", [{"type": "tool_use", "id": "t5", "name": "Agent",
+                                  "input": {"subagent_type": "Explore", "description": "Find booking routes",
+                                            "prompt": "..."}}])
+    result(ts(9, 50), "t5", "routes are in src/app/app.routes.ts")
     assistant(ts(10), "m4", [{"type": "tool_use", "id": "t3", "name": "AskUserQuestion",
                               "input": {"questions": [{"question": "Which port?", "header": "Port",
                                                        "options": [{"label": "4300"}, {"label": "4200"}]}]}}])
@@ -68,6 +72,23 @@ def claude_log(cwd, branch="T214-claude"):
     user(ts(40), "<command-name>/session-wrapup</command-name>\n<command-args></command-args>")
     assistant(ts(41), "m9", [{"type": "text", "text": "after the cut"}])
     return lines
+
+
+def write_subagent(session_log):
+    """A subagent log + meta next to a session log, as Claude Code stores them."""
+    d = os.path.join(session_log[:-len(".jsonl")], "subagents")
+    os.makedirs(d)
+    with open(os.path.join(d, "agent-x.meta.json"), "w", encoding="utf-8") as f:
+        json.dump({"agentType": "Explore", "toolUseId": "t5", "model": "claude-haiku-5-5"}, f)
+    with open(os.path.join(d, "agent-x.jsonl"), "w", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "user", "isSidechain": True, "timestamp": ts(9, 31),
+                            "message": {"role": "user", "content": "find routes"}}) + "\n")
+        for i, t in enumerate((ts(9, 35), ts(9, 45))):
+            f.write(json.dumps({"type": "assistant", "isSidechain": True, "timestamp": t, "message": {
+                "id": "s%d" % i, "model": "claude-haiku-5-5",
+                "content": [{"type": "tool_use", "id": "x%d" % i, "name": "Grep", "input": {}}],
+                "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 0,
+                          "cache_creation_input_tokens": 0}}}) + "\n")
 
 
 def read(path):
@@ -87,6 +108,7 @@ class ClaudeAdapterTest(unittest.TestCase):
         with open(self.path, "w") as f:
             for l in claude_log("/repo"):
                 f.write(json.dumps(l) + "\n")
+        write_subagent(self.path)
         self.s = analyze.cut_at_wrapup(claude_code.load(self.path))
 
     def tearDown(self):
@@ -101,13 +123,14 @@ class ClaudeAdapterTest(unittest.TestCase):
 
     def test_requests_deduplicated_and_cut(self):
         reqs = [e for e in self.s["events"] if e["kind"] == "request"]
-        self.assertEqual(len(reqs), 8)  # m1..m8; m9 is after the cut
+        self.assertEqual(len(reqs), 9)  # m1..m8 + m3b; m9 is after the cut
         tok = analyze.tokens(self.s)
         self.assertEqual(tok["peak_context"], 5 + 4000 + 200)
 
     def test_counts_and_timing(self):
         c = analyze.counts(self.s)
-        self.assertEqual((c["turns"], c["tool_calls"], c["compactions"]), (4, 4, 1))
+        self.assertEqual((c["turns"], c["tool_calls"], c["compactions"]), (4, 5, 1))
+        self.assertEqual((c["subagents"], c["subagent_tool_calls"]), (1, 2))
         t = analyze.timing(self.s["events"])
         self.assertEqual(t["total"], 30 * 60)  # 10:01 .. 10:31
         # waits: 10:02->10:05, 10:16->10:20, 10:21->10:30, plus the 2-minute question dialog
@@ -123,6 +146,12 @@ class ClaudeAdapterTest(unittest.TestCase):
         last = pairs[-1]
         self.assertEqual((last["user"], last["agent_reply"]),
                          ("Why did you skip the CI job?", "I forgot it, adding now."))
+
+    def test_subagent_linked_to_agent_call(self):
+        sub = self.s["subagents"][0]
+        self.assertEqual((sub["name"], sub["description"], sub["model"]),
+                         ("Explore", "Find booking routes", "claude-haiku-5-5"))
+        self.assertEqual(sub["end"] - sub["start"], 14)  # 10:09:31 .. 10:09:45
 
     def test_tests(self):
         runs = analyze.test_runs(self.s["events"])
@@ -159,7 +188,8 @@ class OpenCodeAdapterTest(unittest.TestCase):
                 {"type": "tool", "tool": "shell", "state": {"status": "completed", "input": {"command": "npm test"},
                  "output": "Tests:       24 passed, 24 total", "metadata": {"exit": 0},
                  "time": {"start": ms + 3000, "end": ms + 4000}}},
-                {"type": "tool", "tool": "subagent", "state": {"status": "completed", "input": {},
+                {"type": "tool", "tool": "subagent", "state": {"status": "completed",
+                 "input": {"agent": "explore", "description": "Find routes"},
                  "metadata": {"sessionId": "ses_child"}, "time": {"start": ms + 4000, "end": ms + 5000}}},
                 {"type": "step-finish", "cost": 0.5, "tokens": {"input": 100, "output": 10, "reasoning": 5,
                                                                  "cache": {"read": 0, "write": 0}}}]},
@@ -173,6 +203,7 @@ class OpenCodeAdapterTest(unittest.TestCase):
         self.assertEqual((s["model"], s["provider"], s["agent_version"]), ("qwen/qwen3-coder", "openrouter", "2.4.1"))
         self.assertEqual(s["agents_used"], ["build"])
         self.assertEqual(s["subagents"][0]["tool_calls"], 1)
+        self.assertEqual((s["subagents"][0]["name"], s["subagents"][0]["description"]), ("explore", "Find routes"))
         pairs, st = analyze.questions(s["events"])
         self.assertEqual((st["agent_questions"], pairs[0]["user"]), (1, "4300"))
         self.assertEqual(analyze.test_runs(s["events"])["unit"]["passed"], 24)
@@ -208,6 +239,7 @@ class EndToEndTest(unittest.TestCase):
         with open(os.path.join(logdir, "abc.jsonl"), "w") as f:
             for l in claude_log(self.root):
                 f.write(json.dumps(l) + "\n")
+        write_subagent(os.path.join(logdir, "abc.jsonl"))
         self.old = {k: os.environ.get(k) for k in ("HOME", "XDG_CACHE_HOME")}
         os.environ["HOME"] = self.home
         os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp, "cache")
@@ -253,6 +285,10 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("1 direction change", html)
         self.assertIn("Direction change", html)
         self.assertIn("23/24", html)
+        self.assertEqual(rec["subagents"][0]["type"], "Explore")
+        self.assertEqual((rec["subagents"][0]["tool_calls"], rec["subagents"][0]["tokens_in"]), (2, 200))
+        self.assertIn("Find booking routes", html)
+        self.assertIn("1 subagent · 2 tool calls · 14s", html)
         self.assertIn("… 11 more lines", html)
         self.assertNotIn("$", html.split("<body>")[1].split("<footer")[0].replace("$0", ""))
 

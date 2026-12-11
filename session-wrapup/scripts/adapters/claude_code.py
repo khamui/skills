@@ -118,8 +118,10 @@ def _subagents(path):
                 meta = json.load(m)
         except (OSError, ValueError):
             pass
-        seen, requests, tools = set(), [], 0
+        seen, requests, tools, times = set(), [], 0, []
         for e in _lines(f):
+            if e.get("timestamp") and e.get("type") in ("user", "assistant"):
+                times.append(parse_iso(e["timestamp"]))
             if e.get("type") != "assistant":
                 continue
             msg = e.get("message") or {}
@@ -132,9 +134,28 @@ def _subagents(path):
                 r = _request(msg)
                 r["ts"] = parse_iso(e["timestamp"]) if e.get("timestamp") else None
                 requests.append(r)
-        out.append({"name": meta.get("agentType") or os.path.basename(f),
-                    "model": meta.get("model"), "requests": requests, "tool_calls": tools})
+        out.append({"name": meta.get("agentType") or "subagent", "description": meta.get("description"),
+                    "tool_use_id": meta.get("toolUseId"), "model": meta.get("model"),
+                    "start": min(times) if times else None, "end": max(times) if times else None,
+                    "requests": requests, "tool_calls": tools})
     return out
+
+
+def _link_subagents(subs, events):
+    """Fill type/description/times from the main log's Agent calls when the meta file lacks them."""
+    calls = {e.get("tool_id"): e for e in events if e["kind"] == "tool" and e.get("name") in ("Agent", "Task")}
+    for sub in subs:
+        call = calls.get(sub.pop("tool_use_id", None))
+        if not call:
+            continue
+        inp = call.get("input") or {}
+        if sub["name"] == "subagent" and inp.get("subagent_type"):
+            sub["name"] = inp["subagent_type"]
+        sub["description"] = sub.get("description") or inp.get("description")
+        sub["start"] = sub["start"] or call["ts"]
+        sub["end"] = sub["end"] or call.get("end_ts")
+    subs.sort(key=lambda s: s["start"] or 0)
+    return subs
 
 
 def load(path, with_subagents=True):
@@ -230,7 +251,7 @@ def load(path, with_subagents=True):
                                         for q in qs if isinstance(q, dict)],
                           "answers": {}, "rejected": False}
                 else:
-                    ev = {"kind": "tool", "ts": ts, "end_ts": None, "name": b.get("name"),
+                    ev = {"kind": "tool", "ts": ts, "end_ts": None, "name": b.get("name"), "tool_id": b.get("id"),
                           "input": b.get("input") or {}, "output": "", "exit_code": None,
                           "is_error": False, "denied": False, "deny_reason": None}
                 pending[b.get("id")] = ev
@@ -241,7 +262,7 @@ def load(path, with_subagents=True):
     models = [ev["model"] for ev in events if ev["kind"] == "request" and ev.get("model")]
     s["model"] = max(set(models), key=models.count) if models else None
     s["events"] = events
-    s["subagents"] = _subagents(path) if with_subagents else []
+    s["subagents"] = _link_subagents(_subagents(path), events) if with_subagents else []
     first = next((ev for ev in events if ev["kind"] == "user"), None)
     s["first_prompt"] = first["text"] if first else ""
     return s

@@ -140,24 +140,43 @@ def _instructions(agent, root, base):
     return out
 
 
+def _cost(reqs, s, cat, default_model=None):
+    """(USD, source): the agent's logged cost if any, else tokens x models.dev price."""
+    logged = sum(r["cost"] for r in reqs if r.get("cost"))
+    if logged:
+        return logged, "log"
+    cost, priced, specs = 0.0, 0, {}
+    for r in reqs:
+        m = r.get("model") or default_model or s.get("model")
+        if m not in specs:
+            specs[m] = models.find(cat, s.get("provider") or "", m)
+        c = models.request_cost(specs[m], r)
+        if c is not None:
+            cost += c
+            priced += 1
+    return (cost, "api-price") if priced else (None, None)
+
+
+def _subagents(s, cat):
+    out = []
+    for sub in s.get("subagents") or []:
+        reqs = sub.get("requests") or []
+        cost, source = _cost(reqs, s, cat, sub.get("model"))
+        start, end = sub.get("start"), sub.get("end")
+        out.append({"type": sub.get("name"), "description": sub.get("description"), "model": sub.get("model"),
+                    "start": start, "duration": (end - start) if start and end else None,
+                    "tool_calls": sub.get("tool_calls", 0),
+                    "tokens_in": sum(r["input"] + r["cache_write"] for r in reqs),
+                    "tokens_out": sum(r["output"] for r in reqs),
+                    "cost": cost, "cost_source": source})
+    return out
+
+
 def _model_card(s, cat, tok):
     spec = models.find(cat, s.get("provider") or "", s.get("model"))
     main = [e for e in s["events"] if e["kind"] == "request"]
     reqs = main + [r for sub in s.get("subagents") or [] for r in sub.get("requests", [])]
-    logged = sum(r["cost"] for r in reqs if r.get("cost"))
-    if logged:
-        cost, source = logged, "log"
-    else:
-        cost, priced, specs = 0.0, 0, {}
-        for r in reqs:
-            m = r.get("model") or s.get("model")
-            if m not in specs:
-                specs[m] = models.find(cat, s.get("provider") or "", m)
-            c = models.request_cost(specs[m], r)
-            if c is not None:
-                cost += c
-                priced += 1
-        cost, source = (cost, "api-price") if priced else (None, None)
+    cost, source = _cost(reqs, s, cat)
     provider = (spec or {}).get("provider") or s.get("provider")
     return {"id": s.get("model"), "name": (spec or {}).get("name"), "provider": provider,
             "provider_name": models.provider_name(cat, provider) if provider else None,
@@ -223,6 +242,7 @@ def collect(args):
                        "instructions": _instructions(s["agent"], root, base)},
         "model_card": _model_card(s, cat, tok),
         "session_card": {"timing": t, "counts": analyze.counts(s), "tests": analyze.test_runs(s["events"])},
+        "subagents": _subagents(s, cat),
         "questions": qstats,
         "notes": notes,
     }

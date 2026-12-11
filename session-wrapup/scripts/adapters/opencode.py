@@ -130,7 +130,9 @@ def load(data, source=None, child_loader=None):
                             ev["wrapup"] = True
                             break
                 if name in SUBAGENT_TOOLS and meta.get("sessionId"):
-                    children.append(meta["sessionId"])
+                    children.append({"id": meta["sessionId"], "start": start, "end": end,
+                                     "type": inp.get("agent") or inp.get("subagent_type") or inp.get("subagent"),
+                                     "description": inp.get("description") or st.get("title")})
                 exit_code = meta.get("exit")
                 is_error = st.get("status") == "error"
                 if exit_code is None and name in ("shell", "bash"):
@@ -150,17 +152,24 @@ def load(data, source=None, child_loader=None):
         s["provider"], s["model"] = top
     s["events"] = events
     s["subagents"] = []
-    for cid in children:
-        child = child_loader(cid) if child_loader else None
+    for call in children:
+        child = child_loader(call["id"]) if child_loader else None
         if not child:
             continue
         cs = load(child, child_loader=child_loader)
+        times = [e["ts"] for e in cs["events"] if e.get("ts")] + \
+                [e["end_ts"] for e in cs["events"] if e.get("end_ts")]
         s["subagents"].append({
-            "name": (cs.get("agents_used") or ["subagent"])[0], "model": cs.get("model"),
+            "name": call["type"] or (cs.get("agents_used") or ["subagent"])[0],
+            "description": call["description"] or (child.get("info") or {}).get("title"),
+            "start": min(times) if times else call["start"],
+            "end": max(times) if times else call["end"],
+            "model": cs.get("model"),
             "requests": [e for e in cs["events"] if e["kind"] == "request"]
                         + [r for sub in cs["subagents"] for r in sub["requests"]],
             "tool_calls": sum(1 for e in cs["events"] if e["kind"] in ("tool", "question")),
         })
+    s["subagents"].sort(key=lambda x: x["start"] or 0)
     first = next((ev for ev in events if ev["kind"] == "user"), None)
     s["first_prompt"] = first["text"] if first else ""
     return s

@@ -55,7 +55,9 @@ def header(r):
     title = ("#%d · %s" % (tk["number"], tk["title"])) if tk else (s["branch"] or s["id"])
     when = ""
     if t["start"]:
-        when = "%s %s–%s" % (local_time(t["start"], "%Y-%m-%d"), local_time(t["start"]), local_time(t["end"]))
+        same_day = local_time(t["start"], "%Y%m%d") == local_time(t["end"], "%Y%m%d")
+        when = "%s %s–%s" % (local_time(t["start"], "%Y-%m-%d"), local_time(t["start"]),
+                             local_time(t["end"], "%H:%M" if same_day else "%m-%d %H:%M"))
     meta = " · ".join(x for x in (when, s["branch"], "%s..%s" % (g["base"][:7], g["head"][:7])) if x)
     flags = []
     if s.get("resumed"):
@@ -173,6 +175,15 @@ def session_card(r):
         % (fmt_duration(t["total"]), wpct, 100 - wpct, "".join(rows)))
 
 
+def clock(r, ts):
+    """HH:MM, or MM-DD HH:MM when the Session spans more than one calendar day."""
+    if not ts:
+        return ""
+    t = r["session_card"]["timing"]
+    multi = t["start"] and local_time(t["start"], "%Y%m%d") != local_time(t["end"], "%Y%m%d")
+    return local_time(ts, "%m-%d %H:%M" if multi else "%H:%M")
+
+
 # ---------- questions ----------
 
 def questions(r, pairs, labels):
@@ -201,10 +212,10 @@ def questions(r, pairs, labels):
         items.append(
             '<details class="q%s"><summary>%s<span style="flex:1;min-width:0">%s</span>%s</summary>'
             '<div class="body">%s</div></details>'
-            % (" dc" if dc else "", mono(local_time(p["ts"]) if p["ts"] else "", "muted").replace(
+            % (" dc" if dc else "", mono(clock(r, p["ts"]), "muted").replace(
                 'class="mono muted"', 'class="mono muted" style="flex:none;font-size:11px"'),
                head, '<span class="badge">Direction change</span>' if dc else "", body))
-    return ('<section style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:6px">'
+    return ('<section style="display:flex;flex-direction:column;gap:6px">'
             '<div class="row"><h2>Questions</h2><span class="muted" style="font-size:12px">%s</span></div>%s</section>'
             % (summary, "".join(items) or '<span class="faint" style="font-size:12px">none</span>'))
 
@@ -212,6 +223,47 @@ def questions(r, pairs, labels):
 # ---------- files and diffs ----------
 
 STATUS_CLS = {"A": "add", "D": "del", "M": "mod", "R": "mod", "C": "mod"}
+
+
+def _cost_str(cost, approx=False):
+    if cost is None:
+        return "—"
+    s = "<$0.01" if 0 < cost < 0.005 else "$%.2f" % cost
+    return ("≈ " + s) if approx else s
+
+
+def subagents(r):
+    subs = r.get("subagents") or []
+    if not subs:
+        return ""
+    rows = []
+    for x in subs:
+        rows.append(
+            '<tr class="nw"><td class="mono muted">%s</td><th scope="row"><span class="mono">%s</span> %s</th>'
+            '<td class="mono muted">%s</td><td class="mono num">%s</td><td class="mono num">%d</td>'
+            '<td class="mono num">%s / %s</td><td class="mono num">%s</td></tr>'
+            % (clock(r, x.get("start")), e(x.get("type") or "subagent"),
+               e(x.get("description") or ""), e(x.get("model") or "?"),
+               fmt_duration(x["duration"]) if x.get("duration") is not None else "—", x.get("tool_calls", 0),
+               fmt_tokens(x.get("tokens_in")), fmt_tokens(x.get("tokens_out")),
+               e(_cost_str(x.get("cost")))))
+    costs = [x["cost"] for x in subs if x.get("cost") is not None]
+    approx = any(x.get("cost_source") == "api-price" for x in subs)
+    total = (" · " + _cost_str(sum(costs), approx) + (" API price" if approx else "")) if costs else ""
+    summary = "%s · %s · %s%s" % (
+        _plural(len(subs), "subagent"), _plural(sum(x.get("tool_calls", 0) for x in subs), "tool call"),
+        fmt_duration(sum(x.get("duration") or 0 for x in subs)), total)
+    return ('<section style="display:flex;flex-direction:column;gap:6px"><div class="row"><h2>Subagents</h2>'
+            '<span class="muted" style="font-size:12px">%s</span></div><div style="overflow-x:auto">'
+            '<table class="t"><thead><tr><th scope="col">Start</th><th scope="col">Type · description</th>'
+            '<th scope="col">Model</th><th scope="col" class="num">Dur</th><th scope="col" class="num">Tools</th>'
+            '<th scope="col" class="num">Tok in / out</th><th scope="col" class="num">Cost%s</th></tr></thead>'
+            '<tbody>%s</tbody></table></div></section>' % (e(summary), " ≈" if approx else "", "".join(rows)))
+
+
+def left_column(r, pairs, labels):
+    return ('<div style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px">%s%s</div>'
+            % (subagents(r), questions(r, pairs, labels)))
 
 
 def files_table(r):
@@ -289,7 +341,7 @@ def render(record, pairs, labels):
     title = "Session wrap-up: " + (("#%d %s" % (tk["number"], tk["title"])) if tk else record["session"]["branch"] or "")
     return tpl.safe_substitute(
         title=e(title), header=header(record), agent_card=agent_card(record), model_card=model_card(record),
-        session_card=session_card(record), questions=questions(record, pairs, labels),
+        session_card=session_card(record), questions=left_column(record, pairs, labels),
         files=files_table(record), diffs=diffs(record), footer=footer(record, labels))
 
 
