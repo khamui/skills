@@ -1,0 +1,261 @@
+"""End-to-end and unit tests on synthetic fixtures. Run: python3 -m unittest discover session-wrapup/tests"""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+
+import analyze  # noqa: E402
+import wrapup  # noqa: E402
+from adapters import claude_code, opencode  # noqa: E402
+
+
+def ts(minute, second=0):
+    return "2026-12-11T10:%02d:%02d.000Z" % (minute, second)
+
+
+def claude_log(cwd, branch="T214-claude"):
+    """A small Claude Code session exercising every event kind the adapter handles."""
+    lines = []
+
+    def user(t, content, **kw):
+        lines.append(dict({"type": "user", "timestamp": t, "cwd": cwd, "gitBranch": branch,
+                           "version": "2.1.332", "message": {"role": "user", "content": content}}, **kw))
+
+    def assistant(t, mid, blocks, usage=(10, 100, 1000, 500)):
+        for b in blocks:  # one line per content block, same message id (as Claude Code writes them)
+            lines.append({"type": "assistant", "timestamp": t, "cwd": cwd, "gitBranch": branch,
+                          "version": "2.1.332",
+                          "message": {"id": mid, "model": "claude-opus-5-5", "content": [b],
+                                      "usage": {"input_tokens": usage[0], "output_tokens": usage[1],
+                                                "cache_read_input_tokens": usage[2],
+                                                "cache_creation_input_tokens": usage[3]}}})
+
+    def result(t, tool_id, text, is_error=False, tur=None):
+        user(t, [{"type": "tool_result", "tool_use_id": tool_id, "content": text, "is_error": is_error}],
+             toolUseResult=tur)
+
+    user(ts(0), "<command-name>/clear</command-name>\n<command-args></command-args>")
+    user(ts(1), "Implement #214")
+    assistant(ts(2), "m1", [{"type": "text", "text": "Karma is deprecated. I'll remove it and rewrite the specs. OK?"}])
+    user(ts(5), "No. Leave the unit tests and Karma as they are.")
+    assistant(ts(6), "m2", [{"type": "tool_use", "id": "t1", "name": "Bash",
+                             "input": {"command": "npx vitest run"}}], usage=(5, 50, 4000, 200))
+    result(ts(7), "t1", " Test Files  2 passed (2)\n      Tests  23 passed | 1 failed (24)\n", True)
+    assistant(ts(8), "m3", [{"type": "tool_use", "id": "t2", "name": "Bash",
+                             "input": {"command": "npx playwright test"}}])
+    result(ts(9), "t2", "Running 54 tests using 4 workers\n  54 passed (1.2m)\n")
+    assistant(ts(10), "m4", [{"type": "tool_use", "id": "t3", "name": "AskUserQuestion",
+                              "input": {"questions": [{"question": "Which port?", "header": "Port",
+                                                       "options": [{"label": "4300"}, {"label": "4200"}]}]}}])
+    result(ts(12), "t3", "answered", tur={"answers": {"Which port?": "4300"}})
+    assistant(ts(13), "m5", [{"type": "tool_use", "id": "t4", "name": "Edit", "input": {"file_path": "x"}}])
+    result(ts(14), "t4", "The user doesn't want to proceed with this tool use. The tool use was rejected. "
+                         "To tell you how to proceed, the user said:\nUse the mock server instead.", True)
+    lines.append({"type": "system", "subtype": "compact_boundary", "timestamp": ts(15)})
+    assistant(ts(16), "m6", [{"type": "text", "text": "Shall I commit?"}])
+    user(ts(20), "yes")
+    assistant(ts(21), "m7", [{"type": "text", "text": "Committed."}])
+    user(ts(30), "Why did you skip the CI job?")
+    assistant(ts(31), "m8", [{"type": "text", "text": "I forgot it, adding now."}])
+    user(ts(40), "<command-name>/session-wrapup</command-name>\n<command-args></command-args>")
+    assistant(ts(41), "m9", [{"type": "text", "text": "after the cut"}])
+    return lines
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def git(root, *args, env=None):
+    subprocess.run(["git"] + list(args), cwd=root, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, env=env)
+
+
+class ClaudeAdapterTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, "abc.jsonl")
+        with open(self.path, "w") as f:
+            for l in claude_log("/repo"):
+                f.write(json.dumps(l) + "\n")
+        self.s = analyze.cut_at_wrapup(claude_code.load(self.path))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_metadata(self):
+        s = self.s
+        self.assertEqual((s["agent_version"], s["branch"], s["model"]), ("2.1.332", "T214-claude", "claude-opus-5-5"))
+        self.assertEqual(s["first_prompt"], "Implement #214")
+        self.assertTrue(s["cut"])
+        self.assertFalse(s["resumed"])
+
+    def test_requests_deduplicated_and_cut(self):
+        reqs = [e for e in self.s["events"] if e["kind"] == "request"]
+        self.assertEqual(len(reqs), 8)  # m1..m8; m9 is after the cut
+        tok = analyze.tokens(self.s)
+        self.assertEqual(tok["peak_context"], 5 + 4000 + 200)
+
+    def test_counts_and_timing(self):
+        c = analyze.counts(self.s)
+        self.assertEqual((c["turns"], c["tool_calls"], c["compactions"]), (4, 4, 1))
+        t = analyze.timing(self.s["events"])
+        self.assertEqual(t["total"], 30 * 60)  # 10:01 .. 10:31
+        # waits: 10:02->10:05, 10:16->10:20, 10:21->10:30, plus the 2-minute question dialog
+        self.assertEqual(t["waiting"], (3 + 4 + 9 + 2) * 60)
+
+    def test_questions(self):
+        pairs, st = analyze.questions(self.s["events"])
+        self.assertEqual(st, {"agent_questions": 3, "plain_yes": 1, "interjections": 2, "shown": 4})
+        kinds = [(p["kind"], p["user"]) for p in pairs]
+        self.assertIn(("agent_question", "No. Leave the unit tests and Karma as they are."), kinds)
+        self.assertIn(("agent_question", "4300"), kinds)
+        self.assertIn(("interjection", "Use the mock server instead."), kinds)
+        last = pairs[-1]
+        self.assertEqual((last["user"], last["agent_reply"]),
+                         ("Why did you skip the CI job?", "I forgot it, adding now."))
+
+    def test_tests(self):
+        runs = analyze.test_runs(self.s["events"])
+        self.assertEqual((runs["unit"]["runner"], runs["unit"]["passed"], runs["unit"]["total"]), ("Vitest", 23, 24))
+        self.assertEqual((runs["e2e"]["runner"], runs["e2e"]["passed"], runs["e2e"]["total"]), ("Playwright", 54, 54))
+
+
+class AnalyzeTest(unittest.TestCase):
+    def test_plain_yes(self):
+        for t in ("yes", "Yes!", "ok go ahead", "👍", "sounds good"):
+            self.assertTrue(analyze.is_plain_yes(t), t)
+        for t in ("yes but use port 4300", "no", "4300"):
+            self.assertFalse(analyze.is_plain_yes(t), t)
+
+    def test_runner_parsers(self):
+        self.assertEqual(analyze._parse("Jest", "Tests:       1 failed, 23 passed, 24 total"), (23, 24))
+        self.assertEqual(analyze._parse("Karma", "Executed 24 of 24 (1 FAILED)"), (23, 24))
+        self.assertEqual(analyze._parse("pytest", "===== 2 failed, 10 passed in 1.23s ====="), (10, 12))
+
+    def test_non_test_commands_ignored(self):
+        ev = [{"kind": "tool", "ts": 1, "input": {"command": "python3 - <<EOF\nopen('TESTS.md')\nEOF"},
+               "output": "", "exit_code": 0}]
+        self.assertEqual(analyze.test_runs(ev), {})
+
+
+class OpenCodeAdapterTest(unittest.TestCase):
+    def test_load(self):
+        ms = 1_800_000_000_000
+        data = {"info": {"id": "ses_1", "version": "2.4.1", "directory": "/repo"}, "messages": [
+            {"info": {"role": "user", "time": {"created": ms}}, "parts": [{"type": "text", "text": "Implement #214"}]},
+            {"info": {"role": "assistant", "agent": "build", "modelID": "qwen/qwen3-coder", "providerID": "openrouter",
+                      "time": {"created": ms + 1000}}, "parts": [
+                {"type": "text", "text": "Which port should E2E use?", "time": {"start": ms + 2000}},
+                {"type": "tool", "tool": "shell", "state": {"status": "completed", "input": {"command": "npm test"},
+                 "output": "Tests:       24 passed, 24 total", "metadata": {"exit": 0},
+                 "time": {"start": ms + 3000, "end": ms + 4000}}},
+                {"type": "tool", "tool": "subagent", "state": {"status": "completed", "input": {},
+                 "metadata": {"sessionId": "ses_child"}, "time": {"start": ms + 4000, "end": ms + 5000}}},
+                {"type": "step-finish", "cost": 0.5, "tokens": {"input": 100, "output": 10, "reasoning": 5,
+                                                                 "cache": {"read": 0, "write": 0}}}]},
+            {"info": {"role": "user", "time": {"created": ms + 60000}}, "parts": [{"type": "text", "text": "4300"}]},
+        ]}
+        child = {"info": {"id": "ses_child"}, "messages": [
+            {"info": {"role": "assistant", "agent": "explore", "modelID": "m", "time": {"created": ms}},
+             "parts": [{"type": "step-finish", "cost": 0.1, "tokens": {"input": 5, "output": 5}},
+                       {"type": "tool", "tool": "read", "state": {"status": "completed", "input": {}}}]}]}
+        s = opencode.load(data, child_loader=lambda cid: child)
+        self.assertEqual((s["model"], s["provider"], s["agent_version"]), ("qwen/qwen3-coder", "openrouter", "2.4.1"))
+        self.assertEqual(s["agents_used"], ["build"])
+        self.assertEqual(s["subagents"][0]["tool_calls"], 1)
+        pairs, st = analyze.questions(s["events"])
+        self.assertEqual((st["agent_questions"], pairs[0]["user"]), (1, "4300"))
+        self.assertEqual(analyze.test_runs(s["events"])["unit"]["passed"], 24)
+
+
+class EndToEndTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.home = os.path.join(self.tmp, "home")
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        git(self.repo, "init", "-q", "-b", "main", env=env)
+        with open(os.path.join(self.repo, "package.json"), "w") as f:
+            json.dump({"dependencies": {"@angular/core": "^21.0.1"}, "devDependencies": {"typescript": "~5.9.2",
+                       "karma": "^6"}}, f)
+        os.makedirs(os.path.join(self.repo, "src"))
+        with open(os.path.join(self.repo, "src", "a.spec.ts"), "w") as f:
+            f.write("describe('a', () => {\n  it('x', () => {});\n  it('y', () => {});\n});\n")
+        with open(os.path.join(self.repo, "CLAUDE.md"), "w") as f:
+            f.write("x" * 400)
+        git(self.repo, "add", ".", env=env)
+        git(self.repo, "commit", "-qm", "base", env=env)
+        git(self.repo, "checkout", "-qb", "T214-claude", env=env)
+        with open(os.path.join(self.repo, "playwright.config.ts"), "w") as f:
+            f.write("export default {};\n" * 50)
+        git(self.repo, "add", ".", env=env)
+        git(self.repo, "commit", "-qm", "e2e", env=env)
+        self.root = os.path.realpath(self.repo)
+        logdir = claude_code.project_dir(self.root, os.path.join(self.home, ".claude", "projects"))
+        os.makedirs(logdir)
+        with open(os.path.join(logdir, "abc.jsonl"), "w") as f:
+            for l in claude_log(self.root):
+                f.write(json.dumps(l) + "\n")
+        self.old = {k: os.environ.get(k) for k in ("HOME", "XDG_CACHE_HOME")}
+        os.environ["HOME"] = self.home
+        os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp, "cache")
+        self.old_cwd = os.getcwd()
+        os.chdir(self.repo)
+        self.old_list = opencode.list_sessions
+        opencode.list_sessions = lambda *a, **k: []
+
+    def tearDown(self):
+        opencode.list_sessions = self.old_list
+        os.chdir(self.old_cwd)
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp)
+
+    def test_collect_label_render(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            wrapup.main(["collect", "last", "--offline"])
+        self.assertIn("labels: MISSING", out.getvalue())
+        d = os.path.join(self.repo, ".session-wrapups")
+        rec = json.loads(read(os.path.join(d, "T214-claude.json")))
+        self.assertEqual([f["path"] for f in rec["git"]["files"]], ["playwright.config.ts"])
+        self.assertEqual(rec["git"]["files"][0]["added"], 50)
+        self.assertEqual(rec["git"]["diffs"]["playwright.config.ts"]["hidden"], 51 - 40)
+        p = rec["project"]
+        self.assertEqual([f["name"] for f in p["frameworks"]], ["Angular", "TypeScript"])
+        self.assertEqual((p["unit_tests"]["files"], p["unit_tests"]["cases"]), (1, 2))
+        self.assertFalse(p["e2e_tests"]["configured"])  # measured at Base
+        self.assertEqual(rec["agent_card"]["instructions"][0], {"scope": "project", "file": "CLAUDE.md", "tokens": 100})
+        self.assertIn("ticket #214", " ".join(rec["notes"]))  # no remote -> note, no ticket
+        pairs = json.loads(read(os.path.join(d, "T214-claude.pairs.json")))
+        with open(os.path.join(d, "T214-claude.labels.json"), "w", encoding="utf-8") as f:
+            json.dump({"labeller": {"agent": "claude-code", "model": "test"},
+                       "labels": [{"id": pairs[0]["id"], "direction_change": True,
+                                   "evidence": "Leave the unit tests and Karma as they are."}]}, f)
+        with redirect_stdout(io.StringIO()):
+            wrapup.main(["render", "T214-claude"])
+        html = read(os.path.join(d, "T214-claude.html"))
+        self.assertIn("1 direction change", html)
+        self.assertIn("Direction change", html)
+        self.assertIn("23/24", html)
+        self.assertIn("… 11 more lines", html)
+        self.assertNotIn("$", html.split("<body>")[1].split("<footer")[0].replace("$0", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,49 @@
+# Session wrap-up
+
+Turns one finished coding-agent **Session** into a factual **Wrap-up**, so that **Runs** of different agent + model combinations on the same ticket can be compared.
+
+## Language
+
+**Run**:
+One attempt by one agent + model combination at a ticket, on its own branch, starting from the same base commit as the other Runs of that ticket.
+_Avoid_: Attempt, trial, experiment
+
+**Session**:
+One agent conversation as stored by the agent (one Claude Code log file or one OpenCode session id). A **Run** is normally one Session.
+_Avoid_: Conversation, chat, transcript
+
+**Wrap-up**:
+The report produced for exactly one **Session**: an HTML page plus the JSON it was built from.
+_Avoid_: Record, report card, summary
+
+**Ticket**:
+The GitHub or GitLab issue a **Run** implements, referenced as `#<n>` in the first prompt.
+_Avoid_: Task, story, card
+
+**Agent question**:
+A question the agent puts to the user, either as a message ending in a question or through a question dialog, together with the user's answer.
+_Avoid_: Prompt, query
+
+**Interjection**:
+A user message after the first prompt that does not answer an **Agent question**, or a permission denial with a typed reason.
+_Avoid_: Challenge, interruption, follow-up
+
+**Question pair**:
+An **Agent question** or an **Interjection** together with the exchange around it, as shown in the **Wrap-up**.
+_Avoid_: Q&A, exchange
+
+**Plain yes**:
+An answer to an **Agent question** that is only an affirmation and adds no instruction; counted, never shown.
+_Avoid_: Approval, confirmation
+
+**Direction change**:
+A **Question pair** in which the user rejects or replaces an approach the agent stated or acted on. Clarifying details, preferences within the agent's approach and answers to open questions are not Direction changes.
+_Avoid_: Correction, pivot, steer
+
+**Waiting time**:
+Time in a **Session** during which the agent is blocked on the user: between the end of an agent turn and the next user message, and while a question dialog is open.
+_Avoid_: Idle time, user time
+
+**Base**:
+The commit a **Run** started from; the **Wrap-up**'s code changes are measured from Base to the branch head.
+_Avoid_: Start commit, parent

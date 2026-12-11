@@ -1,0 +1,306 @@
+"""Render <name>.json + <name>.pairs.json + <name>.labels.json -> <name>.html."""
+import os
+from html import escape
+from string import Template
+
+from util import fmt_duration, fmt_tokens, local_time, read_json
+
+TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "template.html")
+OPEN_DIFFS = 2
+
+
+def e(x):
+    return escape("" if x is None else str(x))
+
+
+def mono(x, cls=""):
+    return '<span class="mono %s">%s</span>' % (cls, x)
+
+
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+# ---------- header ----------
+
+def _stack_line(p):
+    parts = []
+    if p.get("languages"):
+        parts.append(" · ".join("%s %d%%" % (l["name"], l["share"]) for l in p["languages"]))
+    for f in p.get("frameworks") or []:
+        parts.append(f["name"] + (" " + f["version"] if f.get("version") else ""))
+    for r in p.get("runtimes") or []:
+        parts.append(r["name"] + (" " + r["version"] if r.get("version") else ""))
+    return " · ".join(parts) or "unknown"
+
+
+def _tests_line(p):
+    u, x = p["unit_tests"], p["e2e_tests"]
+    runners = "/".join(u.get("runners") or [])
+    if u["files"]:
+        s = "%s%s (%s)" % (runners + " " if runners else "", _plural(u["files"], "test file"),
+                           _plural(u["cases"], "case"))
+    else:
+        s = "no unit tests"
+    if x["files"] or x["configured"]:
+        s += ", E2E: %s%s" % (x["tool"] + " " if x.get("tool") else "",
+                              "%s (%s)" % (_plural(x["files"], "file"), _plural(x["cases"], "case")))
+    else:
+        s += ", no E2E"
+    return s
+
+
+def header(r):
+    s, g, t, p, tk = r["session"], r["git"], r["session_card"]["timing"], r["project"], r["ticket"]
+    title = ("#%d · %s" % (tk["number"], tk["title"])) if tk else (s["branch"] or s["id"])
+    when = ""
+    if t["start"]:
+        when = "%s %s–%s" % (local_time(t["start"], "%Y-%m-%d"), local_time(t["start"]), local_time(t["end"]))
+    meta = " · ".join(x for x in (when, s["branch"], "%s..%s" % (g["base"][:7], g["head"][:7])) if x)
+    flags = []
+    if s.get("resumed"):
+        flags.append("resumed session")
+    if g.get("uncommitted_files"):
+        flags.append("%s uncommitted, not included" % _plural(g["uncommitted_files"], "file"))
+    if g.get("commits_outside_session"):
+        flags.append("%s outside session" % _plural(len(g["commits_outside_session"]), "commit"))
+    flag_html = "".join('<span class="flag">%s</span>' % e(f) for f in flags)
+    facts = ('<span>stack: %s</span><span>app: %s source files · %s LOC</span><span>tests before: %s</span>'
+             % (e(_stack_line(p)), p["source_files"], fmt_tokens(p["loc"]), e(_tests_line(p))))
+    ticket_html = ""
+    if tk:
+        fetched = local_time(tk["fetched"]) if tk.get("fetched") else "?"
+        link = '<a href="%s">#%d</a>' % (e(tk["url"]), tk["number"]) if tk.get("url") else "#%d" % tk["number"]
+        ticket_html = (
+            '<details style="border:1px solid #E2E2DC;border-radius:4px">'
+            '<summary style="padding:3px 6px;font-size:12px;color:#3B3E45">%s %s '
+            '<span class="mono faint" style="font-size:11px">· %s · fetched %s</span></summary>'
+            '<div class="ticket">%s</div></details>'
+            % (mono(link), e(tk["title"]), e(tk["source"]), fetched, e(tk["body"].strip() or "(no description)")))
+    return (
+        '<header><div class="row"><h1 style="margin:0;font-size:18px;font-weight:600">%s</h1>%s%s</div>'
+        '<div class="facts mono">%s</div>'
+        '<div style="display:flex;gap:8px;align-items:flex-start">'
+        '<span class="mono muted" style="flex:none;font-size:11px;padding-top:2px">prompt</span>'
+        '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
+        '<span style="white-space:pre-wrap">%s</span>%s</div></div></header>'
+        % (e(title), mono(e(meta), "muted") .replace('class="mono muted"', 'class="mono muted" style="font-size:12px"'),
+           flag_html, facts, e(s["first_prompt"]), ticket_html))
+
+
+# ---------- cards ----------
+
+def agent_card(r):
+    a = r["agent_card"]
+    chips = "".join('<span class="chip %s">%s</span>' % ("on" if c["used"] else "off", e(c["name"]))
+                    for c in a["chips"]) or '<span class="faint" style="font-size:11px">no differing features</span>'
+    instr = " · ".join("%s %s" % (i["file"] if i["scope"] == "project" else "global " + i["file"],
+                                  "(%s tok)" % fmt_tokens(i["tokens"])) for i in a["instructions"]) or "none"
+    return (
+        '<section class="card"><div style="display:flex;justify-content:space-between;align-items:baseline">'
+        '<h2>Agent</h2><span class="faint" style="font-size:11px"><span style="display:inline-block;width:8px;'
+        'height:8px;border-radius:2px;background:#16181D"></span> used</span></div>'
+        '<div class="big">%s %s</div>'
+        '<div style="display:flex;flex-wrap:wrap;gap:4px">%s</div>'
+        '<div class="mono muted" style="font-size:11px">instructions: %s</div></section>'
+        % (e(a["name"]), mono(e(a.get("version") or ""), "muted").replace(
+            'class="mono muted"', 'class="mono muted" style="font-size:13px;font-weight:400"'),
+           chips, e(instr)))
+
+
+def model_card(r):
+    m = r["model_card"]
+    tok = m["tokens"]
+    win, peak = m.get("context_window"), m.get("peak_context") or 0
+    if win:
+        pct = min(100, round(100 * peak / win))
+        ctx = ('<div style="display:flex;flex-direction:column;gap:3px"><div style="display:flex;'
+               'justify-content:space-between;font-size:12px"><span class="muted">Peak context</span>%s</div>'
+               '<div class="bar"><div style="width:%d%%;background:#2457C5;border-radius:3px"></div></div></div>'
+               % (mono("%s / %s · %d%%" % (fmt_tokens(peak), fmt_tokens(win), pct)), pct))
+    else:
+        ctx = ('<div style="display:flex;justify-content:space-between;font-size:12px"><span class="muted">'
+               'Peak context</span>%s</div>' % mono("%s / ? (window unknown)" % fmt_tokens(peak)))
+    if m.get("cost") is None:
+        cost = "—"
+    elif m.get("cost_source") == "api-price":
+        cost = "≈ $%.2f API price" % m["cost"]
+    else:
+        cost = "$%.2f" % m["cost"]
+    via = (' <span style="font-size:12px;font-weight:400" class="muted">via %s</span>' % e(m["provider_name"])
+           if m.get("provider_name") else "")
+    return (
+        '<section class="card"><h2>Model</h2><div class="big">%s%s</div>%s'
+        '<div class="kv"><span>Tokens in</span>%s<span>Tokens out</span>%s<span>Cache read</span>%s'
+        '<span>Cost</span><span class="mono" style="font-weight:500">%s</span></div></section>'
+        % (e(m.get("id") or "unknown"), via, ctx, mono(fmt_tokens(tok["input"])), mono(fmt_tokens(tok["output"])),
+           mono(fmt_tokens(tok["cache_read"]) if tok["cache_read"] else "—"), e(cost)))
+
+
+def _test_row(label, x):
+    if x.get("total"):
+        ok = x["passed"] == x["total"] and not x.get("exit_code")
+        val = "%d/%d" % (x["passed"], x["total"])
+    else:
+        ok = x.get("exit_code") == 0
+        val = "exit %s" % x.get("exit_code")
+    return '<span>%s</span>%s' % (e(label), mono(e(val), "add" if ok else "del"))
+
+
+def session_card(r):
+    sc = r["session_card"]
+    t, c = sc["timing"], sc["counts"]
+    total = t["total"] or 1
+    wpct = round(100 * t["working"] / total)
+    tools = "%d · %d" % (c["turns"], c["tool_calls"])
+    rows = ['<span>Agent working</span>%s' % mono(fmt_duration(t["working"])),
+            '<span style="color:#8A4B00">Waiting for you</span>%s' % mono(fmt_duration(t["waiting"])),
+            '<span>Turns · tool calls</span>%s' % mono(tools)]
+    if c["subagents"]:
+        rows.append('<span>Subagents · their tool calls</span>%s'
+                    % mono("%d · %d" % (c["subagents"], c["subagent_tool_calls"])))
+    rows.append('<span>Compactions</span>%s' % mono(c["compactions"]))
+    for key, name in (("unit", "Unit"), ("e2e", "E2E")):
+        x = sc["tests"].get(key)
+        if x:
+            rows.append(_test_row("%s%s" % (name, " (%s)" % x["runner"] if x.get("runner") else ""), x))
+    if not sc["tests"]:
+        rows.append('<span>Tests run</span>%s' % mono("none", "faint"))
+    return (
+        '<section class="card"><h2>Session</h2><div class="big">%s <span style="font-size:12px;font-weight:400" '
+        'class="muted">total</span></div><div class="bar"><div style="width:%d%%;background:#16181D"></div>'
+        '<div style="width:%d%%;background:#E0A458"></div></div><div class="kv">%s</div></section>'
+        % (fmt_duration(t["total"]), wpct, 100 - wpct, "".join(rows)))
+
+
+# ---------- questions ----------
+
+def questions(r, pairs, labels):
+    st = r["questions"]
+    by_id = {l.get("id"): l for l in (labels or {}).get("labels", [])}
+    dcs = sum(1 for p in pairs if by_id.get(p["id"], {}).get("direction_change"))
+    labelled = bool(labels)
+    summary = ('%d agent questions · <b style="font-weight:600;color:#16181D">%d plain yes</b> · %d your '
+               'interjections · %d shown · %s'
+               % (st["agent_questions"], st["plain_yes"], st["interjections"], st["shown"],
+                  '<span style="color:#B3261E;font-weight:600">%s</span>' % _plural(dcs, "direction change")
+                  if labelled else '<span class="faint">not labelled</span>'))
+    items = []
+    for p in sorted(pairs, key=lambda p: p["ts"] or 0):
+        lab = by_id.get(p["id"], {})
+        dc = bool(lab.get("direction_change"))
+        if p["kind"] == "agent_question":
+            head = 'Agent: "%s"' % e(p["agent"])
+            body = '<div><span class="who">you</span> %s</div>' % e(p["user"])
+        else:
+            head = 'You said: "%s"' % e(p["user"])
+            body = ('<div><span class="who">agent</span> %s</div>' % e(p["agent_reply"])
+                    if p.get("agent_reply") else '<div class="faint">no agent reply before the next turn</div>')
+        if dc and lab.get("evidence"):
+            body += '<div class="faint">evidence: “%s”</div>' % e(lab["evidence"])
+        items.append(
+            '<details class="q%s"><summary>%s<span style="flex:1;min-width:0">%s</span>%s</summary>'
+            '<div class="body">%s</div></details>'
+            % (" dc" if dc else "", mono(local_time(p["ts"]) if p["ts"] else "", "muted").replace(
+                'class="mono muted"', 'class="mono muted" style="flex:none;font-size:11px"'),
+               head, '<span class="badge">Direction change</span>' if dc else "", body))
+    return ('<section style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:6px">'
+            '<div class="row"><h2>Questions</h2><span class="muted" style="font-size:12px">%s</span></div>%s</section>'
+            % (summary, "".join(items) or '<span class="faint" style="font-size:12px">none</span>'))
+
+
+# ---------- files and diffs ----------
+
+STATUS_CLS = {"A": "add", "D": "del", "M": "mod", "R": "mod", "C": "mod"}
+
+
+def files_table(r):
+    files = r["git"]["files"]
+    rows = []
+    for f in files:
+        path = e(f["path"]) if not f.get("old_path") else "%s → %s" % (e(f["old_path"]), e(f["path"]))
+        rows.append('<tr><th scope="row" class="mono">%s</th><td class="mono %s">%s</td>'
+                    '<td class="mono num %s">%s</td><td class="mono num %s">%s</td></tr>'
+                    % (path, STATUS_CLS.get(f["status"], ""), e(f["status"]),
+                       "add" if f["added"] else "faint", "bin" if f["binary"] else f["added"],
+                       "del" if f["removed"] else "faint", "bin" if f["binary"] else f["removed"]))
+    counts = {}
+    for f in files:
+        counts[f["status"]] = counts.get(f["status"], 0) + 1
+    foot = "%s · %s" % (_plural(len(files), "file"),
+                        " · ".join("%d %s" % (counts.get(k, 0), k) for k in ("A", "M", "D"))
+                        + "".join(" · %d %s" % (v, k) for k, v in counts.items() if k not in "AMD"))
+    return ('<section style="flex:1 1 420px;min-width:0;display:flex;flex-direction:column;gap:6px"><h2>Files</h2>'
+            '<div style="overflow-x:auto"><table class="t"><thead><tr><th scope="col" style="width:70%%">Path</th>'
+            '<th scope="col" style="width:6%%">St</th><th scope="col" class="num" style="width:12%%">+</th>'
+            '<th scope="col" class="num" style="width:12%%">−</th></tr></thead><tbody>%s</tbody>'
+            '<tfoot><tr><th scope="row">%s</th><td></td><td class="mono num add">%d</td>'
+            '<td class="mono num del">%d</td></tr></tfoot></table></div></section>'
+            % ("".join(rows) or '<tr><td colspan="4" class="faint">no changes in range</td></tr>', e(foot),
+               sum(f["added"] for f in files), sum(f["removed"] for f in files)))
+
+
+def diffs(r):
+    out = []
+    cls = {"hunk": "h", "add": "a", "del": "r", "ctx": ""}
+    for i, f in enumerate(r["git"]["files"]):
+        d = r["git"]["diffs"].get(f["path"], {"lines": [], "hidden": 0})
+        stat = ""
+        if f["added"]:
+            stat += ' <span class="add">+%d</span>' % f["added"]
+        if f["removed"]:
+            stat += ' <span class="del">−%d</span>' % f["removed"]
+        if f["binary"] or f["generated"]:
+            n = f["added"] + f["removed"]
+            body = ('<div class="mono faint" style="padding:6px 8px;font-size:12px">%s</div>'
+                    % ("binary file" if f["binary"] else "generated, %s" % _plural(n, "line")))
+        else:
+            lines = "".join('<div class="%s">%s</div>' % (cls[k], e(t) or " ") for k, t in d["lines"])
+            if d["hidden"]:
+                lines += '<div class="more">… %s</div>' % _plural(d["hidden"], "more line")
+            body = '<div class="diff mono">%s</div>' % (lines or '<div class="more">no textual changes</div>')
+        out.append('<details class="d"%s><summary class="mono">%s%s</summary>%s</details>'
+                   % (" open" if i < OPEN_DIFFS else "", e(f["path"]), stat, body))
+    if not out:
+        return ""
+    return '<section style="display:flex;flex-direction:column;gap:6px"><h2>Diffs</h2>%s</section>' % "".join(out)
+
+
+def footer(r, labels):
+    s, g = r["session"], r["git"]
+    src = s["source"]
+    home = os.path.expanduser("~")
+    if src.startswith(home):
+        src = "~" + src[len(home):]
+    parts = ["source: git diff %s..%s" % (g["base"][:7], g["head"][:7]), "session log %s" % src]
+    lb = (labels or {}).get("labeller") or {}
+    if lb:
+        parts.append("labels: %s · %s" % (lb.get("agent", "?"), lb.get("model", "?")))
+    if s.get("cut_at_wrapup"):
+        parts.append("cut at /session-wrapup")
+    parts += r.get("notes") or []
+    return '<footer class="mono">%s</footer>' % e(" · ".join(parts))
+
+
+def render(record, pairs, labels):
+    with open(TEMPLATE, encoding="utf-8") as f:
+        tpl = Template(f.read())
+    tk = record.get("ticket")
+    title = "Session wrap-up: " + (("#%d %s" % (tk["number"], tk["title"])) if tk else record["session"]["branch"] or "")
+    return tpl.safe_substitute(
+        title=e(title), header=header(record), agent_card=agent_card(record), model_card=model_card(record),
+        session_card=session_card(record), questions=questions(record, pairs, labels),
+        files=files_table(record), diffs=diffs(record), footer=footer(record, labels))
+
+
+def render_files(out_dir, name):
+    record = read_json(os.path.join(out_dir, name + ".json"))
+    if not record:
+        raise SystemExit("No %s.json in %s; run collect first." % (name, out_dir))
+    pairs = read_json(os.path.join(out_dir, name + ".pairs.json"), []) or []
+    labels = read_json(os.path.join(out_dir, name + ".labels.json"))
+    html = render(record, pairs, labels)
+    path = os.path.join(out_dir, name + ".html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html)
+    return path

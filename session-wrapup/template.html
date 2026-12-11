@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#FFFFFF}
+a{color:#2457C5}a:hover{color:#1A3F91}
+.page{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;color:#16181D;padding:20px 16px 40px}
+.wrap{max-width:1240px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.mono{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.muted{color:#55585F}.faint{color:#8A8D93}
+.add{color:#1F7A4D}.del{color:#B3261E}.mod{color:#2457C5}
+h2{margin:0;font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:#55585F}
+header{display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #E2E2DC;padding-bottom:12px}
+.row{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.facts{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;color:#55585F}
+.flag{font-size:11px;font-weight:600;color:#8A4B00;background:#FBF1E3;padding:1px 6px;border-radius:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.card{border:1px solid #E2E2DC;border-radius:6px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.big{font-size:16px;font-weight:600}
+.kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px;font-size:12px}
+.kv>:nth-child(odd){color:#55585F}.kv>:nth-child(even){text-align:right}
+.chip{padding:2px 7px;border-radius:4px;font-size:11px}
+.chip.on{background:#16181D;color:#FFFFFF}
+.chip.off{border:1px solid #D5D5CF;color:#55585F;padding:1px 6px}
+.bar{height:6px;background:#EFEFEA;border-radius:3px;display:flex;overflow:clip}
+.split{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+details.q{border:1px solid #E2E2DC;border-radius:6px}
+details.q.dc{border-left:3px solid #B3261E}
+details.q>summary{padding:6px 8px;display:flex;gap:8px;align-items:baseline}
+details.q .body{padding:6px 8px 8px 52px;border-top:1px solid #EFEFEA;font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:4px;white-space:pre-wrap}
+.who{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11px;color:#55585F}
+.badge{flex:none;font-size:11px;font-weight:600;color:#B3261E;background:#FCEDEB;padding:1px 6px;border-radius:4px}
+.t{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;border:1px solid #E2E2DC;border-radius:6px;font-size:12px}
+.t th,.t td{padding:4px 8px;border-bottom:1px solid #EFEFEA;text-align:left;vertical-align:top}
+.t thead th{background:#F5F5F1;font-size:11px;font-weight:600;color:#55585F}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:none}
+.t tfoot td,.t tfoot th{border-top:1px solid #E2E2DC;border-bottom:none;background:#F5F5F1;font-weight:600}
+.t .num{text-align:right}
+.t tbody th{font-weight:400;overflow-wrap:anywhere}
+details.d{border:1px solid #E2E2DC;border-radius:6px;overflow:clip}
+details.d>summary{padding:5px 8px;background:#F5F5F1;font-size:12px}
+.diff{font-size:12px;line-height:1.55;overflow-x:auto;white-space:pre}
+.diff div{padding:0 8px}
+.diff .h{color:#8A8D93}.diff .a{background:#E9F5EE;color:#17603C}.diff .r{background:#FCEDEB;color:#8E1D17}
+.diff .more{color:#8A8D93;padding:2px 8px}
+.ticket{padding:6px 8px;border-top:1px solid #EFEFEA;font-size:12px;line-height:1.5;white-space:pre-line}
+summary{cursor:pointer}
+footer{font-size:11px;color:#8A8D93}
+</style>
+</head>
+<body>
+<div class="page"><div class="wrap">
+$header
+<div class="cards">
+$agent_card
+$model_card
+$session_card
+</div>
+<div class="split">
+$questions
+$files
+</div>
+$diffs
+$footer
+</div></div>
+</body>
+</html>

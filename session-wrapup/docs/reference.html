@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Session wrap-up: Playwright E2E</title>
+
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#FFFFFF}
+a{color:#2457C5}a:hover{color:#1A3F91}
+.t{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;border:1px solid #E2E2DC;border-radius:6px;font-size:12px}
+.t th,.t td{padding:4px 8px;border-bottom:1px solid #EFEFEA;text-align:left;vertical-align:top}
+.t thead th{background:#F5F5F1;font-size:11px;font-weight:600;color:#55585F}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:none}
+.t tfoot td,.t tfoot th{border-top:1px solid #E2E2DC;border-bottom:none;background:#F5F5F1;font-weight:600}
+summary{cursor:pointer}
+</style>
+</head>
+<body>
+<div style="font-family: Inter, system-ui, sans-serif; font-size: 13px; color: #16181D; padding: 20px 16px 40px">
+<div style="max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px">
+
+<header style="display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid #E2E2DC; padding-bottom: 12px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px">
+<h1 style="margin: 0; font-size: 18px; font-weight: 600">T-214 · Add Playwright E2E tests for the booking app</h1>
+<span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #55585F">2026-12-11 10:02–10:49 · T214-opencode-qwen · 5d01e7a..c94b2f8</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 4px 14px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">
+<span>stack: Angular 21 · TypeScript 5.9 · Node 22</span><span>app: 64 components · 11 routes</span><span>tests before: 6 Jasmine/Karma specs (24 cases), no E2E</span>
+</div>
+<div style="display: flex; gap: 8px; align-items: flex-start">
+<span style="flex: none; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F; padding-top: 2px">prompt</span>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+<span>Implement #214</span>
+<details style="border: 1px solid #E2E2DC; border-radius: 4px">
+<summary style="padding: 3px 6px; font-size: 12px; color: #3B3E45"><span style="font-family: 'JetBrains Mono', monospace">#214</span> Add Playwright E2E tests for the booking app <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #8A8D93">· github · fetched 10:02</span></summary>
+<div style="padding: 6px 8px; border-top: 1px solid #EFEFEA; font-size: 12px; line-height: 1.5; white-space: pre-line">We only have a handful of Jasmine/Karma unit tests and regressions keep reaching staging.
+
+Set up Playwright and cover the main user flows: login, search, booking, cancel booking. Run in CI on every PR (Chromium, Firefox, WebKit).
+
+Acceptance:
+- npm run e2e runs locally against the dev server
+- Flows run against the mock backend, no real API
+- CI job uploads the HTML report on failure</div>
+</details>
+</div>
+</div>
+</header>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px">
+
+<section style="border: 1px solid #E2E2DC; border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 style="margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: #55585F">Agent</h2><span style="font-size: 11px; color: #8A8D93"><span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: #16181D"></span> used</span></div>
+<div style="font-size: 16px; font-weight: 600">OpenCode <span style="font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 400; color: #55585F">1.0.x</span></div>
+<div style="display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px">
+<span style="background: #16181D; color: #FFFFFF; padding: 2px 7px; border-radius: 4px">Plan agent</span>
+<span style="background: #16181D; color: #FFFFFF; padding: 2px 7px; border-radius: 4px">Build agent</span>
+<span style="background: #16181D; color: #FFFFFF; padding: 2px 7px; border-radius: 4px">LSP diagnostics</span>
+<span style="background: #16181D; color: #FFFFFF; padding: 2px 7px; border-radius: 4px">MCP: playwright</span>
+<span style="border: 1px solid #D5D5CF; color: #55585F; padding: 1px 6px; border-radius: 4px">Subagents</span>
+<span style="border: 1px solid #D5D5CF; color: #55585F; padding: 1px 6px; border-radius: 4px">Custom commands</span>
+<span style="border: 1px solid #D5D5CF; color: #55585F; padding: 1px 6px; border-radius: 4px">Undo</span>
+<span style="border: 1px solid #D5D5CF; color: #55585F; padding: 1px 6px; border-radius: 4px">Share</span>
+</div>
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">instructions: AGENTS.md (1.8k tok)</div>
+</section>
+
+<section style="border: 1px solid #E2E2DC; border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: #55585F">Model</h2>
+<div style="font-size: 16px; font-weight: 600">qwen3-coder <span style="font-size: 12px; font-weight: 400; color: #55585F">via OpenRouter</span></div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<div style="display: flex; justify-content: space-between; font-size: 12px"><span style="color: #55585F">Peak context</span><span style="font-family: 'JetBrains Mono', monospace">203k / 256k · 79%</span></div>
+<div style="height: 6px; background: #EFEFEA; border-radius: 3px"><div style="width: 79%; height: 6px; background: #2457C5; border-radius: 3px"></div></div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; font-size: 12px">
+<span style="color: #55585F">Tokens in</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right">1.62M</span>
+<span style="color: #55585F">Tokens out</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right">94k</span>
+<span style="color: #55585F">Cache read</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right">—</span>
+<span style="color: #55585F">Cost</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right; font-weight: 500">$1.85</span>
+</div>
+</section>
+
+<section style="border: 1px solid #E2E2DC; border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: #55585F">Session</h2>
+<div style="font-size: 16px; font-weight: 600">47m 10s <span style="font-size: 12px; font-weight: 400; color: #55585F">total</span></div>
+<div style="display: flex; height: 6px; border-radius: 3px; overflow: clip"><div style="width: 81%; background: #16181D"></div><div style="width: 19%; background: #E0A458"></div></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; font-size: 12px">
+<span style="color: #55585F">Agent working</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right">38m 12s</span>
+<span style="color: #8A4B00">Waiting for you</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right">8m 58s</span>
+<span style="color: #55585F">Turns · tool calls</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right">11 · 147</span>
+<span style="color: #55585F">Compactions</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right">1</span>
+<span style="color: #55585F">Unit (Karma)</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">24/24</span>
+<span style="color: #55585F">E2E (3 browsers)</span><span style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">54/54</span>
+</div>
+</section>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+
+<section style="flex: 1 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px">
+<h2 style="margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: #55585F">Questions</h2>
+<span style="font-size: 12px; color: #55585F">7 asked · <b style="font-weight: 600; color: #16181D">4 answered yes</b> · 4 shown below · <span style="color: #B3261E; font-weight: 600">2 direction changes</span></span>
+</div>
+<details style="border: 1px solid #E2E2DC; border-left: 3px solid #B3261E; border-radius: 6px">
+<summary style="padding: 6px 8px; display: flex; gap: 8px; align-items: baseline"><span style="flex: none; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">10:06</span><span style="flex: 1; min-width: 0">Agent: "Karma is deprecated. I'll remove it and rewrite the 6 Jasmine specs as Playwright component tests. OK?"</span><span style="flex: none; font-size: 11px; font-weight: 600; color: #B3261E; background: #FCEDEB; padding: 1px 6px; border-radius: 4px">Direction change</span></summary>
+<div style="padding: 6px 8px 8px 52px; border-top: 1px solid #EFEFEA; font-size: 12px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">you</span> No. Leave the unit tests and Karma as they are. Only add E2E; the Vitest migration is a separate ticket.</div>
+</details>
+<details style="border: 1px solid #E2E2DC; border-left: 3px solid #B3261E; border-radius: 6px">
+<summary style="padding: 6px 8px; display: flex; gap: 8px; align-items: baseline"><span style="flex: none; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">10:21</span><span style="flex: 1; min-width: 0">You asked: "Why are you stubbing every request with page.route?"</span><span style="flex: none; font-size: 11px; font-weight: 600; color: #B3261E; background: #FCEDEB; padding: 1px 6px; border-radius: 4px">Direction change</span></summary>
+<div style="padding: 6px 8px 8px 52px; border-top: 1px solid #EFEFEA; font-size: 12px; line-height: 1.5; display: flex; flex-direction: column; gap: 4px"><div><span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">agent</span> So the tests don't depend on the real API.</div><div><span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">you</span> We have a mock backend in /mock-server. Start it in webServer and drop the route stubs.</div></div>
+</details>
+<details style="border: 1px solid #E2E2DC; border-radius: 6px">
+<summary style="padding: 6px 8px; display: flex; gap: 8px; align-items: baseline"><span style="flex: none; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">10:14</span><span style="flex: 1; min-width: 0">Agent: "Selectors: CSS classes, or may I add data-testid attributes to templates?"</span></summary>
+<div style="padding: 6px 8px 8px 52px; border-top: 1px solid #EFEFEA; font-size: 12px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">you</span> Prefer getByRole. Use data-testid only where there is no accessible name.</div>
+</details>
+<details style="border: 1px solid #E2E2DC; border-radius: 6px">
+<summary style="padding: 6px 8px; display: flex; gap: 8px; align-items: baseline"><span style="flex: none; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">10:33</span><span style="flex: 1; min-width: 0">Agent: "Which port should the dev server use in E2E?"</span></summary>
+<div style="padding: 6px 8px 8px 52px; border-top: 1px solid #EFEFEA; font-size: 12px; line-height: 1.5"><span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #55585F">you</span> 4300, so it doesn't clash with a running ng serve.</div>
+</details>
+</section>
+
+<section style="flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: #55585F">Files</h2>
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th scope="col" style="width: 70%">Path</th><th scope="col" style="width: 6%">St</th><th scope="col" style="width: 12%; text-align: right">+</th><th scope="col" style="width: 12%; text-align: right">−</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">playwright.config.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">48</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">e2e/fixtures/auth.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">34</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">e2e/pages/login.page.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">29</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">e2e/pages/booking.page.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">57</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">e2e/login.spec.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">41</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">e2e/search.spec.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">52</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">e2e/booking-flow.spec.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">88</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">e2e/cancel-booking.spec.ts</th><td style="font-family: 'JetBrains Mono', monospace; color: #1F7A4D">A</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">37</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">src/app/booking/booking-form.component.html</th><td style="font-family: 'JetBrains Mono', monospace; color: #2457C5">M</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">4</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #B3261E">4</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">src/app/search/result-card.component.html</th><td style="font-family: 'JetBrains Mono', monospace; color: #2457C5">M</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">2</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #B3261E">2</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">package.json</th><td style="font-family: 'JetBrains Mono', monospace; color: #2457C5">M</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">4</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">.github/workflows/ci.yml</th><td style="font-family: 'JetBrains Mono', monospace; color: #2457C5">M</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">26</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+<tr><th scope="row" style="font-family: 'JetBrains Mono', monospace; font-weight: 400">.gitignore</th><td style="font-family: 'JetBrains Mono', monospace; color: #2457C5">M</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">3</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #8A8D93">0</td></tr>
+</tbody>
+<tfoot><tr><th scope="row">13 files · 8 A · 5 M · 0 D</th><td><br></td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #1F7A4D">425</td><td style="font-family: 'JetBrains Mono', monospace; text-align: right; color: #B3261E">6</td></tr></tfoot>
+</table>
+</div>
+</section>
+</div>
+
+<section style="display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: #55585F">Diffs</h2>
+<details open style="border: 1px solid #E2E2DC; border-radius: 6px; overflow: clip">
+<summary style="padding: 5px 8px; background: #F5F5F1; font-family: 'JetBrains Mono', monospace; font-size: 12px">playwright.config.ts <span style="color: #1F7A4D">+48</span></summary>
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.55; overflow-x: auto; white-space: pre">
+<div style="padding: 0 8px; color: #8A8D93">@@ -0,0 +1,48 @@</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+export default defineConfig({</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+  testDir: './e2e',</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+  use: { baseURL: 'http://localhost:4300', trace: 'on-first-retry' },</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+  webServer: [</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+    { command: 'npm run mock-server', port: 3100 },</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+    { command: 'ng serve --port 4300 -c e2e', port: 4300 },</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+  ],</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+  projects: ['chromium', 'firefox', 'webkit'].map((name) =&gt; ({ name, use: devices[name] })),</div>
+<div style="padding: 0 8px; color: #8A8D93">   …</div>
+</div>
+</details>
+<details style="border: 1px solid #E2E2DC; border-radius: 6px; overflow: clip">
+<summary style="padding: 5px 8px; background: #F5F5F1; font-family: 'JetBrains Mono', monospace; font-size: 12px">src/app/booking/booking-form.component.html <span style="color: #1F7A4D">+4</span> <span style="color: #B3261E">−4</span></summary>
+<div style="font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.55; overflow-x: auto; white-space: pre">
+<div style="padding: 0 8px; color: #8A8D93">@@ -18,7 +18,7 @@</div>
+<div style="padding: 0 8px; background: #FCEDEB; color: #8E1D17">-  &lt;div class="slot" (click)="pick(slot)"&gt;</div>
+<div style="padding: 0 8px; background: #E9F5EE; color: #17603C">+  &lt;div class="slot" data-testid="slot" (click)="pick(slot)"&gt;</div>
+</div>
+</details>
+<details style="border: 1px solid #E2E2DC; border-radius: 6px; overflow: clip">
+<summary style="padding: 5px 8px; background: #F5F5F1; font-family: 'JetBrains Mono', monospace; font-size: 12px">e2e/booking-flow.spec.ts <span style="color: #1F7A4D">+88</span></summary>
+<div style="padding: 6px 8px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #8A8D93">88 added lines</div>
+</details>
+<details style="border: 1px solid #E2E2DC; border-radius: 6px; overflow: clip">
+<summary style="padding: 5px 8px; background: #F5F5F1; font-family: 'JetBrains Mono', monospace; font-size: 12px">.github/workflows/ci.yml <span style="color: #1F7A4D">+26</span></summary>
+<div style="padding: 6px 8px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #8A8D93">26 added lines</div>
+</details>
+</section>
+
+<footer style="font-size: 11px; color: #8A8D93; font-family: 'JetBrains Mono', monospace">source: git diff 5d01e7a..c94b2f8 · session log opencode export ses_7Hq2 · sample data</footer>
+
+</div>
+</div>
+</body>
+</html>

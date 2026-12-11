@@ -1,0 +1,17 @@
+#!/bin/sh
+# Launcher for session-wrapup: finds Python >= 3.9 and runs scripts/wrapup.py.
+set -e
+dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+for py in python3 python; do
+  if command -v "$py" >/dev/null 2>&1 &&
+     "$py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
+    exec "$py" "$dir/scripts/wrapup.py" "$@"
+  fi
+done
+# Last resort on Nix machines without a global Python.
+if command -v nix >/dev/null 2>&1; then
+  exec nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#python3 \
+    -c python3 "$dir/scripts/wrapup.py" "$@"
+fi
+echo "session-wrapup needs Python 3.9 or newer (python3 or python on PATH)." >&2
+exit 127

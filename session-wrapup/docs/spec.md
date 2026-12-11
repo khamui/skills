@@ -1,0 +1,142 @@
+# Spec: `session-wrapup` skill
+
+A skill for Claude Code and OpenCode that turns one finished **Session** into a compact, factual HTML **Wrap-up**. Purpose: compare how different agent + model combinations handle the same **Ticket** (e.g. Claude Code + Opus vs. OpenCode + Qwen). Terms in bold are defined in [GLOSSARY.md](../GLOSSARY.md).
+
+Visual target: [reference.html](reference.html). Match its layout and density.
+
+## 1. Principles
+
+- **Facts first.** Everything except one label (**Direction change**) comes from git, the session log, local files and models.dev. No scores, verdicts or prose.
+- **Minimal tokens.** Scripts do all extraction and rendering. The model only labels **Question pairs**. The model never writes HTML.
+- **Run in a new session.** The user starts a fresh session in the repo and runs `/session-wrapup`. The recorded **Session** is never modified.
+- **One Wrap-up per Session.** No side-by-side view. The user opens two Wrap-ups.
+
+## 2. User flow
+
+Per **Run**:
+
+1. `git checkout -b T214-opencode-qwen main` (clean tree, same **Base** for every Run).
+2. Fresh session with first prompt e.g. `Implement #214`. Work, commit at the end.
+3. New session → `/session-wrapup` (shortcuts: `/session-wrapup last`, `/session-wrapup #214`, which matches the first prompt or the branch).
+4. `bin/wrapup list` prints the 10 newest Sessions for this repo, both agents merged, newest first: number, start, duration, agent, model, branch, first prompt. It never lists the current wrap-up session or any session whose first prompt is `/session-wrapup`.
+5. The model asks which one: AskUserQuestion with the 3 newest as options, "Other" = a number from the table. Agents without a picker use a numbered prompt.
+6. `bin/wrapup collect <id>` writes `.session-wrapups/<name>.json` and `<name>.pairs.json`.
+7. The model labels the pairs (section 7) into `<name>.labels.json`.
+8. `bin/wrapup render <name>` writes `.session-wrapups/<name>.html`.
+
+`<name>` = the branch with `/` replaced by `-`. Re-running for the same Session overwrites everything except `labels.json`. If a different Session already owns `<name>`, append `-<first 6 chars of session id>`.
+
+## 3. Layout
+
+```
+session-wrapup/
+  SKILL.md
+  GLOSSARY.md
+  bin/wrapup                 # sh launcher: finds python3/python >= 3.9
+  scripts/
+    wrapup.py                # CLI entry: list | collect | render
+    adapters/claude_code.py
+    adapters/opencode.py
+    ...
+  data/agent-features.json   # curated by hand, never auto-updated
+  template.html
+  tests/                     # unittest, synthetic fixtures only
+  docs/
+```
+
+Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-runtime.md)). External commands: `git`; optionally `gh`, `glab`, `opencode`. Writable state lives in `~/.cache/session-wrapup/` only, because the skill folder may be read-only.
+
+## 4. Data sources
+
+| Data | Source |
+|---|---|
+| Claude Code sessions | `~/.claude/projects/<cwd with / and . replaced by ->/<uuid>.jsonl`; subagents in `<uuid>/subagents/agent-*.jsonl`. Assistant lines carry `message.model`, `message.usage`, `version`, `gitBranch`, `timestamp`. Compactions = `compact_boundary` events. |
+| OpenCode sessions | Only via `opencode session list` / `opencode session export <id>` (JSON). Never parse its storage directly. |
+| Agent version | From the log, else `claude --version` / `opencode --version`. |
+| Code changes | `git diff --numstat` / `--name-status` / hunks for `base..head`, always excluding `.session-wrapups/`. |
+| Base / head | Base = `git merge-base <default branch> <branch>`; head = the branch's last commit. `--base` / `--head` override. |
+| Ticket | `#<n>` in the first prompt. If `origin` is on github.com: `gh issue view <n> --json title,body,labels,createdAt`. If GitLab (host contains "gitlab" or glab knows it): `glab issue view <n> -F json`. Record the fetch time. CLI missing or not logged in → omit the block and add a footer note. |
+| Model specs | models.dev `api.json`, cached in `~/.cache/session-wrapup/models.json` and refreshed when older than 7 days. Fields: context window, max output, prices. |
+| Project facts | At Base, via `git ls-files` / `git show`. Stack-independent (section 6). |
+
+## 5. Session boundaries and flags
+
+- A Session is one log file / one OpenCode session id. Multi-Session Runs are not merged.
+- If the user ran `/session-wrapup` inside the recorded Session, cut it at that message.
+- Header flags:
+  - **resumed**: the log starts with history from an earlier session
+  - **N files uncommitted, not included**: the working tree is dirty when the wrap-up runs
+  - **N commits outside session**: commits in `base..head` with a commit time outside the Session's start–end window
+
+## 6. Report sections
+
+**Header**
+- Ticket `#n` + title (fallback: the branch), date + start–end time, branch, `base..head`, flags.
+- Project line, all read at Base:
+  - **stack**: top languages by tracked-file share (from file extensions); framework + version from the manifests found (`package.json`, `pyproject.toml`/`requirements.txt`, `go.mod`, `Cargo.toml`, `pom.xml`/`build.gradle`, `Gemfile`, `composer.json`, `*.csproj`) matched against a short framework list; runtime version from `.nvmrc`, `.python-version`, the `go` directive, `engines`, etc.
+  - **app**: tracked source files + lines of code.
+  - **tests before**:
+    - test files by name (`*.spec.*`, `*.test.*`, `test_*.py`, `*_test.go`, `tests/`, `__tests__/`)
+    - cases by per-language patterns (`it(`/`test(`, `def test_`, `func Test`, `#[test]`, `@Test`)
+    - "E2E" if a Playwright/Cypress/Selenium config exists
+- First prompt verbatim; Ticket body in a `<details>`.
+
+**Agent card**
+- Name + version.
+- Feature chips = features this agent has that the other agent in `agent-features.json` does not. Filled = used in this Session (detected by each feature's rule against tool names / event types); outlined = available, unused.
+- Instructions: project file (`CLAUDE.md` / `AGENTS.md`, read at Base) and global file (`~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, read from disk), each with its size in tokens (chars / 4).
+
+**Model card** (fixed set)
+- Model id + provider.
+- Peak context vs. window (bar). Peak = max over main-session requests of input + cache read + cache write.
+- Tokens in, out, cache read (main + subagents).
+- Cost: OpenCode's logged cost if present and non-zero, else tokens × models.dev price, labelled "≈ $x API price".
+
+**Session card**
+- Total duration (first to last event, before any cut).
+- Bar: agent working vs. **Waiting time**. Waiting time = from the end of an agent turn to the next user message, plus time spent in question dialogs. Permission prompts can't be told apart from tool runtime in either log, so they count as working time.
+- A user message that is only a **Plain yes** without a preceding question (e.g. "continue") counts as plain yes, not as an Interjection.
+- Turns · tool calls · subagents · subagent tool calls; compactions.
+- Test results: shell tool calls whose command matches a known runner. Pass/total parsed for Vitest, Jest, Karma/Jasmine, Playwright, pytest; other runners show the exit code only. Suite = E2E if the runner is Playwright/Cypress or the command contains `e2e`, else unit. The last run per suite wins.
+
+**Questions**
+- Summary: `N agent questions · M plain yes · U your interjections · K shown · D direction changes`.
+- **Agent question**: an agent message ending in a question that the user then answers, or an AskUserQuestion answer (picked label + notes).
+- **Interjection**: any later user message that doesn't answer an Agent question, or a permission denial with a typed reason. Plain permission approve/deny is ignored.
+- **Plain yes**: a short pure affirmation (yes / ok / go ahead / sure / 👍, ≤ 5 words, no further instruction). Counted, not shown.
+- Every other pair is a `<details>`. The summary shows the time + the agent quote (or "You said: …"). The expanded view shows the user's answer (for Interjections: the agent's reply in between too).
+- Direction changes get a red left border + badge.
+
+**Files**: path, status (A/M/D/R), +, −; footer with totals and counts per status.
+
+**Diffs**
+- One `<details>` per file, sorted by lines changed; the first two are open.
+- At most 40 diff lines per file, then "… N more lines".
+- Lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `poetry.lock`, …), binaries and `*.min.*` show "generated/binary, N lines" only.
+
+**Footer**: git range, log path or session id, labeller (agent · model), notes (e.g. ticket fetch failed).
+
+## 7. The only model step: direction-change labels
+
+`<name>.pairs.json` holds the non-plain-yes pairs. The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
+
+```json
+{"labeller": {"agent": "claude-code", "model": "claude-opus-5-5"},
+ "labels": [{"id": "q3", "direction_change": true, "evidence": "Leave the unit tests and Karma as they are."}]}
+```
+
+Definition: *a direction change is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach and answers to open questions are not direction changes.* Evidence must be a verbatim quote from the user's message. Existing labels are never re-labelled.
+
+## 8. Design rules
+
+- 13 px base, 11–12 px mono for data, 4–8 px paddings, max-width 1240 px, white background.
+- Inter + JetBrains Mono via the Google Fonts `<link>`, falling back to system fonts.
+- Colors: ink `#16181D`, muted `#55585F`, borders `#E2E2DC`, green `#1F7A4D`, red `#B3261E`, blue `#2457C5`, amber `#E0A458`.
+- Native `<details>` only, no JavaScript. One self-contained HTML file.
+
+## 9. Acceptance
+
+- `/session-wrapup` in a fresh session lists the repo's Sessions and produces the HTML for the chosen one.
+- Every number traces to git or the log and appears in `<name>.json`.
+- The model only labels pairs; a whole wrap-up costs a few thousand tokens.
+- Works for a Claude Code Session and an OpenCode Session of the same Ticket.
