@@ -12,14 +12,14 @@ The launcher is `bin/wrapup` inside this skill's base directory. If no base dire
 
 ## 1. Pick the session
 
-If the user passed an argument (`last`, `#214`, a branch fragment, a session id), use it as `<selector>` and go to step 2.
+Run `wrapup list`, or `wrapup list <argument>` if the user passed one (`#214`, a title or branch fragment, a session id). It prints this repo's sessions from both agents, numbered: ★ rows are on the current branch and come first, then the rest by last activity. Lines starting with `note:` mean an agent's sessions couldn't be read; pass them on to the user.
 
-Otherwise run `wrapup list`. It prints the 10 newest sessions of this repo, numbered, newest first. Ask which one to wrap up:
+Ask which one to wrap up:
 
-- With a question tool (AskUserQuestion, `question`): offer rows 1–3 as options (label `#n branch`, description = start · duration · agent · model · first prompt). The user types any other row number via "Other".
+- With a question tool (AskUserQuestion, `question`): offer up to 3 rows as options, ★ rows first. Label `#n title`, description `agent · model · branch · last active · duration`. If exactly one ★ row exists, put it first and mark it "(Recommended)". The user types any other row number via "Other". Skip rows marked "(active now)": that is most likely this wrap-up session.
 - Without one: show the table and ask for a number.
 
-The chosen number is the `<selector>`.
+The chosen row number is the `<selector>`. If the argument matched exactly one row, use it without asking.
 
 ## 2. Collect
 

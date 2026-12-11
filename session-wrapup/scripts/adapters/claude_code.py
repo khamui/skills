@@ -34,10 +34,62 @@ def project_dir(cwd, root=None):
     return os.path.join(root or projects_root(), re.sub(r"[^A-Za-z0-9]", "-", cwd))
 
 
-def session_files(cwd, root=None):
-    """Session logs for a working directory, newest first (by modification time)."""
-    files = glob.glob(os.path.join(project_dir(cwd, root), "*.jsonl"))
-    return sorted(files, key=os.path.getmtime, reverse=True)
+def session_files(repo_root, extra_roots=(), root=None):
+    """Session logs started in repo_root, any subfolder of it, or extra_roots (worktrees).
+
+    Folder names are lossy encodings of the path, so candidates are matched by prefix here
+    and confirmed against the recorded cwd by the caller (see peek)."""
+    base = root or projects_root()
+    try:
+        dirs = os.listdir(base)
+    except OSError:
+        return []
+    prefixes = [os.path.basename(project_dir(r, base)) for r in (repo_root,) + tuple(extra_roots)]
+    files = []
+    for d in dirs:
+        if any(d == p or d.startswith(p + "-") for p in prefixes):
+            files += glob.glob(os.path.join(base, d, "*.jsonl"))
+    return files
+
+
+def peek(path):
+    """Cheap metadata for the session list: one pass, JSON-parsing only the lines that matter."""
+    info = {"id": os.path.basename(path)[:-len(".jsonl")], "path": path, "cwd": None, "branch": None,
+            "model": None, "start": None, "last": None, "title": None, "ai_title": None,
+            "first_prompt": None}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if '"timestamp"' not in line and "title" not in line and '"summary"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            t = e.get("type")
+            if t == "custom-title":
+                info["title"] = e.get("customTitle") or e.get("title") or info["title"]
+            elif t == "ai-title":
+                info["ai_title"] = e.get("aiTitle") or info["ai_title"]
+            elif t == "summary" and e.get("summary"):
+                info["ai_title"] = info["ai_title"] or e["summary"]
+            if t not in ("user", "assistant") or not e.get("timestamp") or e.get("isSidechain"):
+                continue
+            ts = parse_iso(e["timestamp"])
+            info["start"] = info["start"] or ts
+            info["last"] = ts
+            info["cwd"] = info["cwd"] or e.get("cwd")
+            if not info["branch"] and e.get("gitBranch") and e["gitBranch"] != "HEAD":
+                info["branch"] = e["gitBranch"]
+            if t == "assistant":
+                m = (e.get("message") or {}).get("model")
+                if m and m != "<synthetic>":
+                    info["model"] = m
+            elif info["first_prompt"] is None:
+                ev = _user_event(e, ts)
+                if ev and ev["kind"] == "user":
+                    info["first_prompt"] = ev["text"]
+    info["title"] = info["title"] or info["ai_title"]
+    return info
 
 
 def _lines(path):

@@ -1,4 +1,5 @@
 """Git facts for a Run: range, changed files, hunks, commits, dirty state."""
+import os
 import re
 
 from util import run, try_run
@@ -18,6 +19,38 @@ def repo_root(cwd="."):
 
 def current_branch(root):
     return (try_run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root) or "").strip()
+
+
+def worktrees(root):
+    """Paths of the repo's other worktrees."""
+    out = try_run(["git", "worktree", "list", "--porcelain"], cwd=root) or ""
+    paths = [l[len("worktree "):] for l in out.splitlines() if l.startswith("worktree ")]
+    return [p for p in paths if os.path.realpath(p) != os.path.realpath(root)]
+
+
+class BranchHistory:
+    """Which branch was checked out at a given time, from the HEAD reflog."""
+
+    def __init__(self, root):
+        out = try_run(["git", "reflog", "show", "HEAD", "--date=unix", "--format=%gd|%gs"], cwd=root) or ""
+        self.moves = []  # (time, from, to), oldest first
+        for line in out.splitlines():
+            m = re.match(r"HEAD@\{(\d+)\}\|checkout: moving from (\S+) to (\S+)$", line)
+            if m:
+                self.moves.append((int(m.group(1)), m.group(2), m.group(3)))
+        self.moves.reverse()
+        self.current = current_branch(root)
+
+    def at(self, ts):
+        if not ts:
+            return None
+        if not self.moves:
+            branch = self.current
+        elif ts < self.moves[0][0]:
+            branch = self.moves[0][1]  # before the first recorded checkout: the branch it left
+        else:
+            branch = [to for t, _, to in self.moves if t <= ts][-1]
+        return None if branch is None or re.fullmatch(r"[0-9a-f]{7,40}", branch) else branch
 
 
 def default_branch(root):

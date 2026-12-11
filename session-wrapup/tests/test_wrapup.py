@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 
@@ -209,6 +210,42 @@ class OpenCodeAdapterTest(unittest.TestCase):
         self.assertEqual(analyze.test_runs(s["events"])["unit"]["passed"], 24)
 
 
+class OpenCodeV2Test(unittest.TestCase):
+    def test_flat_messages(self):
+        ms = 1_800_000_000_000
+        data = {"info": {"id": "ses_2", "title": "Playwright E2E", "location": {"directory": "/repo"}}, "messages": [
+            {"type": "user", "id": "msg_1", "text": "Implement #214", "time": {"created": ms}},
+            {"type": "assistant", "agent": "build", "model": {"id": "qwen3-coder", "providerID": "openrouter"},
+             "cost": 0.25, "tokens": {"input": 100, "output": 20, "reasoning": 5, "cache": {"read": 10, "write": 0}},
+             "time": {"created": ms + 1000, "completed": ms + 9000},
+             "content": [
+                 {"type": "text", "text": "Remove Karma and use Vitest?"},
+                 {"type": "tool", "id": "c1", "name": "shell",
+                  "state": {"status": "completed", "input": {"command": "npx playwright test"},
+                            "content": [{"type": "text", "text": "Running 6 tests using 2 workers\n  6 passed (3s)"}],
+                            "metadata": {"exit": 0}},
+                  "time": {"created": ms + 2000, "ran": ms + 2100, "completed": ms + 5000}},
+                 {"type": "tool", "id": "c2", "name": "question",
+                  "state": {"status": "completed",
+                            "input": {"questions": [{"question": "Which port?", "header": "Port",
+                                                     "options": [{"label": "4300"}]}]},
+                            "content": [{"type": "text", "text": 'User has answered: "Which port?"="4300".'}]},
+                  "time": {"created": ms + 5000, "completed": ms + 8000}}]},
+            {"type": "compaction", "status": "completed", "time": {"created": ms + 9500}},
+            {"type": "user", "text": "No, keep Karma.", "time": {"created": ms + 60000}},
+        ]}
+        s = opencode.load(data)
+        self.assertEqual((s["model"], s["provider"], s["cwd"], s["title"]),
+                         ("qwen3-coder", "openrouter", "/repo", "Playwright E2E"))
+        reqs = [e for e in s["events"] if e["kind"] == "request"]
+        self.assertEqual((len(reqs), reqs[0]["output"], reqs[0]["cost"]), (1, 25, 0.25))
+        self.assertEqual(analyze.counts(s)["compactions"], 1)
+        self.assertEqual(analyze.test_runs(s["events"])["e2e"]["passed"], 6)
+        pairs, st = analyze.questions(s["events"])
+        self.assertEqual((st["agent_questions"], st["interjections"]), (1, 1))  # dialog answered, then a new instruction
+        self.assertEqual([p["user"] for p in pairs], ["4300", "No, keep Karma."])
+
+
 class EndToEndTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -257,6 +294,38 @@ class EndToEndTest(unittest.TestCase):
             else:
                 os.environ[k] = v
         shutil.rmtree(self.tmp)
+
+    def _claude_session(self, cwd, sid, first, title=None, branch="T214-claude"):
+        d = claude_code.project_dir(cwd, os.path.join(self.home, ".claude", "projects"))
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, sid + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "timestamp": ts(50), "cwd": cwd, "gitBranch": branch,
+                                "message": {"role": "user", "content": first}}) + "\n")
+            if title:
+                f.write(json.dumps({"type": "ai-title", "aiTitle": title, "sessionId": sid}) + "\n")
+
+    def test_discovery(self):
+        self._claude_session(os.path.join(self.root, "src"), "sub1", "Fix in a subfolder", "Subfolder fix", "main")
+        self._claude_session(self.root, "wrap1", "<command-name>/session-wrapup</command-name>")
+        self._claude_session(self.root + "-other", "other1", "Unrelated repo with a shared name prefix")
+        now = time.time()
+        opencode.list_sessions = lambda *a, **k: [
+            {"id": "ses_x", "title": "Playwright E2E", "start": now, "last": now, "directory": self.root},
+            {"id": "ses_w", "title": "Session wrap-up", "start": now, "last": now, "directory": self.root}]
+        sessions, hidden, notes = wrapup.discover(self.root)
+        by_id = {s["id"]: s for s in sessions}
+        self.assertEqual(sorted(by_id), ["abc", "ses_x", "sub1"])
+        self.assertEqual(hidden, 2)
+        self.assertEqual(by_id["sub1"]["title"], "Subfolder fix")
+        self.assertEqual(by_id["ses_x"]["branch"], "T214-claude")  # from the reflog: checked out before it ran
+        self.assertEqual([s["id"] for s in sessions][-1], "sub1")  # not on the current branch -> last
+        self.assertEqual(wrapup.select(sessions, "#214")["id"], sessions[0]["id"])
+        self.assertEqual(wrapup.select(sessions, "subfolder")["id"], "sub1")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            wrapup.main(["list"])
+        self.assertIn("2 wrap-up sessions hidden", out.getvalue())
+        self.assertIn("Playwright E2E", out.getvalue())
 
     def test_collect_label_render(self):
         out = io.StringIO()

@@ -1,9 +1,10 @@
 """session-wrapup CLI: list | collect | render.
 
-  wrapup list [--n 10] [--json]
+  wrapup list [text] [--all] [--n 15] [--json]
+      Sessions of this repo (Claude Code + OpenCode), current branch first (★), then by last activity.
+      `text` filters on title, first prompt, branch or session id.
   wrapup collect <selector> [--base REV] [--head REV] [--offline]
-      selector: a number from `list`, `last`, `#214` / any text in first prompt or branch,
-                or a session id (prefix)
+      selector: a number from `list`, `last`, a session id (prefix), or text as for `list`
   wrapup render <name>
 """
 import argparse
@@ -24,59 +25,100 @@ from adapters import claude_code, opencode  # noqa: E402
 from util import fmt_duration, local_time, read_json, write_json  # noqa: E402
 
 SCHEMA = 1
+ACTIVE_SECONDS = 120
 
 
 # ---------- session discovery ----------
 
-def _summary(s, ref):
-    analyze.cut_at_wrapup(s)
-    t = analyze.timing(s["events"])
-    return {"agent": s["agent"], "id": s["session_id"], "ref": ref, "start": t["start"],
-            "duration": t["total"], "model": s.get("model"), "branch": s.get("branch"),
-            "first_prompt": s.get("first_prompt", ""), "resumed": s.get("resumed")}
+def _inside(path, root):
+    if not path:
+        return False
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root + os.sep)
 
 
-def _is_wrapup(s):
-    fp = (s.get("first_prompt") or "").lstrip()
-    first = next((e for e in s["events"] if e["kind"] == "user"), None)
-    return fp.startswith(analyze.WRAPUP_CMD) or bool(first and first.get("wrapup"))
+def discover(root):
+    """All Sessions of this repo, both agents. Returns (sessions, hidden_wrapups, notes).
 
-
-def discover(root, n=10):
-    """Newest Sessions for this repo, both agents, wrap-up sessions excluded."""
-    found = []
-    for path in claude_code.session_files(root)[: n + 5]:
+    Order: sessions on the current branch first, then by last activity, newest first."""
+    sessions, hidden, notes = [], 0, []
+    trees = gitinfo.worktrees(root)
+    history = gitinfo.BranchHistory(root)
+    for path in claude_code.session_files(root, trees):
         try:
-            s = claude_code.load(path, with_subagents=False)
-        except (OSError, ValueError, KeyError):
+            p = claude_code.peek(path)
+        except OSError as e:
+            notes.append("claude-code: cannot read %s (%s)" % (path, e.__class__.__name__))
             continue
-        if not s["events"] or _is_wrapup(s):
+        if not p["start"] or not any(_inside(p["cwd"], r) for r in [root] + trees):
             continue
-        found.append(_summary(s, {"agent": "claude-code", "path": path}))
-    for entry in opencode.list_sessions(root, n + 5):
-        sid = entry.get("id") or entry.get("ID") or entry.get("sessionID")
-        if not sid or entry.get("parentID"):
+        if (p["first_prompt"] or "").lstrip().startswith(analyze.WRAPUP_CMD):
+            hidden += 1
             continue
-        data = opencode.export(sid, cwd=root)
-        if not data:
-            continue
-        s = opencode.load(data)
-        if not s["events"] or _is_wrapup(s):
-            continue
-        found.append(_summary(s, {"agent": "opencode", "id": sid}))
-    found.sort(key=lambda x: x["start"] or 0, reverse=True)
-    return found[:n]
+        sessions.append({"agent": "claude-code", "id": p["id"], "title": p["title"],
+                         "first_prompt": p["first_prompt"] or "", "branch": p["branch"] or history.at(p["start"]),
+                         "model": p["model"], "start": p["start"], "last": p["last"],
+                         "ref": {"agent": "claude-code", "path": path}})
+    try:
+        for o in opencode.list_sessions(root):
+            if o["directory"] and not any(_inside(o["directory"], r) for r in [root] + trees):
+                continue
+            title = o["title"] or ""
+            if WRAPUP_TITLE.search(title):
+                hidden += 1
+                continue
+            sessions.append({"agent": "opencode", "id": o["id"], "title": title, "first_prompt": "",
+                             "branch": history.at(o["start"]), "model": None, "start": o["start"],
+                             "last": o["last"] or o["start"], "ref": {"agent": "opencode", "id": o["id"]}})
+    except opencode.OpenCodeError as e:
+        if "not on PATH" not in str(e):
+            notes.append("opencode: %s" % e)
+    current = history.current
+    now = time.time()
+    for s in sessions:
+        s["current_branch"] = bool(current and s["branch"] == current)
+        s["active"] = bool(s["last"] and now - s["last"] < ACTIVE_SECONDS)
+    sessions.sort(key=lambda s: (not s["current_branch"], -(s["last"] or 0)))
+    return sessions, hidden, notes
+
+
+WRAPUP_TITLE = re.compile(r"session[- ]wrap-?up", re.I)
+
+
+def _label(s):
+    return s["title"] or re.sub(r"\s+", " ", s["first_prompt"]).strip() or "(no title)"
+
+
+def matches(s, text):
+    low = text.lower()
+    fields = (s["title"], s["first_prompt"], s["branch"], s["id"])
+    if any(low in (f or "").lower() for f in fields):
+        return True
+    m = re.fullmatch(r"#?(\d+)", text)
+    return bool(m and re.search(r"(^|\D)%s(\D|$)" % m.group(1), s["branch"] or ""))
 
 
 def _load(ref, root):
     if ref["agent"] == "claude-code":
         return claude_code.load(ref["path"])
-    data = opencode.export(ref["id"], cwd=root)
-    if not data:
-        raise SystemExit("opencode session export %s failed" % ref["id"])
-    s = opencode.load(data, child_loader=lambda cid: opencode.export(cid, cwd=root))
+    try:
+        data = opencode.export(ref["id"], cwd=root)
+        s = opencode.load(data, child_loader=lambda cid: _export_quiet(cid, root))
+    except opencode.OpenCodeError as e:
+        raise SystemExit("Cannot read OpenCode session %s: %s" % (ref["id"], e))
+    if not any(e["kind"] == "user" for e in s["events"]):
+        raise SystemExit(
+            "OpenCode session %s exported, but its format wasn't understood (no user messages found).\n"
+            "Please report the output of: opencode session export %s | head -c 3000" % (ref["id"], ref["id"]))
     s["agent_version"] = s.get("agent_version") or opencode.version()
     return s
+
+
+def _export_quiet(cid, root):
+    try:
+        return opencode.export(cid, cwd=root)
+    except opencode.OpenCodeError:
+        return None
 
 
 def select(sessions, selector):
@@ -84,21 +126,15 @@ def select(sessions, selector):
         raise SystemExit("No sessions found for this repo.")
     if selector in (None, "", "last"):
         return sessions[0]
-    if selector.isdigit() and 1 <= int(selector) <= len(sessions) and len(selector) <= 2:
+    if selector.isdigit() and 1 <= int(selector) <= len(sessions) and len(selector) <= 3:
         return sessions[int(selector) - 1]
     for s in sessions:
         if s["id"].startswith(selector):
             return s
-    low = selector.lower()
     for s in sessions:
-        if low in (s["first_prompt"] or "").lower() or low in (s["branch"] or "").lower():
+        if matches(s, selector):
             return s
-    if selector.startswith("#"):
-        num = selector[1:]
-        for s in sessions:
-            if re.search(r"(^|\D)%s(\D|$)" % re.escape(num), s["branch"] or ""):
-                return s
-    raise SystemExit("No session matches %r." % selector)
+    raise SystemExit("No session matches %r. Try `wrapup list --all`." % selector)
 
 
 # ---------- collect ----------
@@ -195,11 +231,12 @@ def _name(out_dir, branch, session_id):
 
 def collect(args):
     root = gitinfo.repo_root()
-    ref = select(discover(root, 10), args.selector)["ref"]
-    s = _load(ref, root)
+    sessions, _, _ = discover(root)
+    chosen = select(sessions, args.selector)
+    s = _load(chosen["ref"], root)
     analyze.cut_at_wrapup(s)
     notes = []
-    branch = s.get("branch") or gitinfo.current_branch(root)
+    branch = s.get("branch") or chosen.get("branch") or gitinfo.current_branch(root)
     base, head, note = gitinfo.resolve_range(root, branch, args.base, args.head)
     if note:
         notes.append(note)
@@ -230,6 +267,7 @@ def collect(args):
         "schema": SCHEMA, "generated": time.time(), "name": name,
         "session": {"agent": s["agent"], "agent_version": s.get("agent_version"), "id": s["session_id"],
                     "source": s["source"], "cwd": s.get("cwd"), "branch": branch,
+                    "title": chosen.get("title") or s.get("title"),
                     "resumed": bool(s.get("resumed")), "cut_at_wrapup": s.get("cut", False),
                     "first_prompt": s.get("first_prompt", "")},
         "git": {"base": base, "head": head, "files": files, "diffs": diffs,
@@ -264,21 +302,43 @@ def collect(args):
 
 def cmd_list(args):
     root = gitinfo.repo_root()
-    sessions = discover(root, args.n)
+    sessions, hidden, notes = discover(root)
+    numbered = list(enumerate(sessions, 1))
+    if args.text:
+        numbered = [(i, x) for i, x in numbered if matches(x, args.text)]
+    shown = numbered if args.all or args.text else numbered[: args.n]
     if args.json:
         import json
-        print(json.dumps(sessions, indent=2))
+        print(json.dumps([dict(x, n=i) for i, x in shown], indent=2))
         return
-    if not sessions:
-        print("No sessions found for %s" % root)
-        return
-    print("#   start             dur      agent        model                    branch                  first prompt")
-    for i, x in enumerate(sessions, 1):
-        start = local_time(x["start"], "%Y-%m-%d %H:%M") if x["start"] else "?"
-        prompt = re.sub(r"\s+", " ", x["first_prompt"] or "")[:60]
-        print("%-3d %-17s %-8s %-12s %-24s %-23s %s" % (
-            i, start, fmt_duration(x["duration"]), x["agent"], (x["model"] or "?")[:24],
-            (x["branch"] or "—")[:23], prompt))
+    if not shown:
+        print("No sessions found for %s%s" % (root, " matching %r" % args.text if args.text else ""))
+    else:
+        print("#    last active  dur      agent · model                  branch                   title"
+              "                                       id")
+        for i, x in shown:
+            agent = "%s · %s" % ("claude" if x["agent"] == "claude-code" else x["agent"],
+                                 re.sub(r"^claude-", "", x["model"] or "?"))
+            last = local_time(x["last"], "%m-%d %H:%M") if x["last"] else "?"
+            dur = fmt_duration(x["last"] - x["start"]) if x["last"] and x["start"] else "?"
+            title = re.sub(r"\s+", " ", _label(x))
+            title = title if len(title) <= 42 else title[:41] + "…"
+            mark = "★" if x["current_branch"] else " "
+            if x["active"]:
+                title += " (active now)"
+            print("%-3d %s %-12s %-8s %-30s %-24s %-43s %s" % (
+                i, mark, last, dur, agent[:30], (x["branch"] or "—")[:24], title, x["id"][:8] if x["agent"] == "claude-code" else x["id"]))
+    rest = []
+    if len(numbered) > len(shown):
+        rest.append("+ %d more · wrapup list --all" % (len(numbered) - len(shown)))
+    if hidden:
+        rest.append("%d wrap-up session%s hidden" % (hidden, "" if hidden == 1 else "s"))
+    if any(x["current_branch"] for _, x in shown):
+        rest.append("★ = on the current branch")
+    if rest:
+        print(" · ".join(rest))
+    for n in notes:
+        print("note: " + n)
 
 
 def cmd_render(args):
@@ -293,7 +353,9 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd")
     pl = sub.add_parser("list")
-    pl.add_argument("--n", type=int, default=10)
+    pl.add_argument("text", nargs="?", help="filter on title, first prompt, branch or session id")
+    pl.add_argument("--n", type=int, default=15)
+    pl.add_argument("--all", action="store_true")
     pl.add_argument("--json", action="store_true")
     pc = sub.add_parser("collect")
     pc.add_argument("selector", nargs="?", default="last")

@@ -18,8 +18,12 @@ Per **Run**:
 1. `git checkout -b T214-opencode-qwen main` (clean tree, same **Base** for every Run).
 2. Fresh session with first prompt e.g. `Implement #214`. Work, commit at the end.
 3. New session → `/session-wrapup` (shortcuts: `/session-wrapup last`, `/session-wrapup #214`, which matches the first prompt or the branch).
-4. `bin/wrapup list` prints the 10 newest Sessions for this repo, both agents merged, newest first: number, start, duration, agent, model, branch, first prompt. It never lists the current wrap-up session or any session whose first prompt is `/session-wrapup`.
-5. The model asks which one: AskUserQuestion with the 3 newest as options, "Other" = a number from the table. Agents without a picker use a numbered prompt.
+4. `bin/wrapup list [text]` prints this repo's Sessions from both agents: number, ★ (on the current branch), last active, duration, agent · model, branch, title, short id. Order: current branch first, then last activity, newest first. 15 rows by default; the footer counts the rest (`--all`) and the hidden wrap-up sessions, and `note:` lines report an agent whose sessions couldn't be read. `text` filters on title, first prompt, branch or id.
+   - **Discovery**: Claude Code logs from the project folders of the repo root, its subfolders and its git worktrees, confirmed by the `cwd` recorded in the log. OpenCode via `opencode session list --format json` metadata only; the full export happens for the chosen session alone.
+   - **Title**: Claude Code `custom-title`, else the latest `ai-title`; OpenCode's session `title`; the first prompt only as a fallback.
+   - **Branch**: Claude Code's recorded `gitBranch`; for OpenCode, the branch checked out when the session started, from the git HEAD reflog.
+   - **Hidden**: sessions whose first prompt is `/session-wrapup` (Claude Code) or whose title names the session wrap-up (OpenCode). Rows active in the last 2 minutes are marked "(active now)".
+5. The model asks which one: up to 3 rows as options, ★ first, a single ★ row recommended; "Other" = a number from the table. Agents without a picker use a numbered prompt.
 6. `bin/wrapup collect <id>` writes `.session-wrapups/<name>.json` and `<name>.pairs.json`.
 7. The model labels the pairs (section 7) into `<name>.labels.json`.
 8. `bin/wrapup render <name>` writes `.session-wrapups/<name>.html`.
@@ -51,7 +55,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 | Data | Source |
 |---|---|
 | Claude Code sessions | `~/.claude/projects/<cwd with / and . replaced by ->/<uuid>.jsonl`; subagents in `<uuid>/subagents/agent-*.jsonl`. Assistant lines carry `message.model`, `message.usage`, `version`, `gitBranch`, `timestamp`. Compactions = `compact_boundary` events. |
-| OpenCode sessions | Only via `opencode session list` / `opencode session export <id>` (JSON). Never parse its storage directly. |
+| OpenCode sessions | Only via `opencode session list` / `opencode session export <id>` (JSON). Never parse its storage directly. The adapter reads both export shapes: v1 `{info, parts}` messages and v2 flat messages (`type`, `content`, `model{id, providerID}`, per-message `tokens`/`cost`). An export with no user messages is an error, never a silently empty session. |
 | Agent version | From the log, else `claude --version` / `opencode --version`. |
 | Code changes | `git diff --numstat` / `--name-status` / hunks for `base..head`, always excluding `.session-wrapups/`. |
 | Base / head | Base = `git merge-base <default branch> <branch>`; head = the branch's last commit. `--base` / `--head` override. |
