@@ -24,7 +24,7 @@ Per **Run**:
    - **Title**: Claude Code `custom-title`, else the latest `ai-title`; OpenCode's session `title`; the first prompt only as a fallback.
    - **Branch**: Claude Code's recorded `gitBranch`; for OpenCode, the branch checked out when the session started, from the git HEAD reflog.
    - **Hidden**: sessions whose first prompt is `/session-wrapup` (Claude Code) or whose title names the session wrap-up (OpenCode). Rows active in the last 2 minutes are marked "(active now)".
-5. The model asks which one: up to 3 rows as options, ★ first, a single ★ row recommended; "Other" = a number from the table. Agents without a picker use a numbered prompt.
+5. The model copies the printed table into its message (command output isn't visible to the user), then asks which one: up to 3 rows as options, ★ first, a single ★ row recommended; "Other" = any row number from the table, or `all` to list every session. `/session-wrapup all` lists every session right away. Agents without a picker ask for a number.
 6. `bin/wrapup collect <id>` writes `.session-wrapups/<name>.json` and `<name>.pairs.json`.
 7. The model labels the pairs (section 7) into `<name>.labels.json`.
 8. `bin/wrapup render <name>` writes `.session-wrapups/<name>.html`.
