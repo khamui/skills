@@ -142,7 +142,9 @@ class ClaudeAdapterTest(unittest.TestCase):
     def test_questions(self):
         pairs, st = analyze.questions(self.s["events"])
         self.assertEqual(st, {"agent_questions": 3, "plain_yes": 1, "interjections": 2, "shown": 4})
-        kinds = [(p["kind"], p["user"]) for p in pairs]
+        kinds = [(p["kind"], p["user"]) for p in pairs if not p["plain_yes"]]
+        self.assertEqual(len(kinds), 4)
+        self.assertEqual(sum(p["plain_yes"] for p in pairs), 1)  # kept for its type, not shown
         self.assertIn(("agent_question", "No. Leave the unit tests and Karma as they are."), kinds)
         self.assertIn(("agent_question", "4300"), kinds)
         self.assertIn(("interjection", "Use the mock server instead."), kinds)
@@ -431,13 +433,19 @@ class EndToEndTest(unittest.TestCase):
         pairs = json.loads(read(os.path.join(d, "T214-claude.pairs.json")))
         with open(os.path.join(d, "T214-claude.labels.json"), "w", encoding="utf-8") as f:
             json.dump({"labeller": {"agent": "claude-code", "model": "test"},
-                       "labels": [{"id": pairs[0]["id"], "direction_change": True,
-                                   "evidence": "Leave the unit tests and Karma as they are."}]}, f)
+                       "labels": [{"id": pairs[0]["id"], "type": "design", "direction_change": True,
+                                   "evidence": "Leave the unit tests and Karma as they are."}]
+                                 + [{"id": p["id"], "type": "go-ahead", "direction_change": False}
+                                    for p in pairs if p["plain_yes"]]}, f)
         with redirect_stdout(io.StringIO()):
             wrapup.main(["render", "T214-claude"])
         html = read(os.path.join(d, "T214-claude.html"))
         self.assertIn("1 direction change", html)
         self.assertIn("Direction change", html)
+        n_plain = sum(p["plain_yes"] for p in pairs)
+        self.assertIn("by type: 1 design · %d go-ahead · %d untyped" % (n_plain, len(pairs) - 1 - n_plain), html)
+        self.assertIn('<span class="qtype">design</span>', html)
+        self.assertNotIn('<span class="qtype">go-ahead</span>', html)  # plain yes pairs are not shown
         self.assertIn("23/24", html)
         self.assertEqual((rec["kind"]["kind"], rec["kind"]["test_runs"], rec["kind"]["code_files"]),
                          ("implement", 2, 0))  # the denied Edit doesn't count

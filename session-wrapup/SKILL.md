@@ -32,19 +32,30 @@ If it exits with a message about the range (e.g. the branch has no commits beyon
 - `labels: none needed` or `labels: already exist` → go to step 5. Existing labels are final.
 - `labels: MISSING` → step 4.
 
-## 4. Label direction changes
+## 4. Label the pairs
 
-Read `.session-wrapups/<name>.pairs.json`: this file is your only source, not your memory of any session. Each pair has an `id`, a `kind`, the `agent` text (the agent's question, or null), the `user` text and, for interjections, the `agent_reply`.
+Read `.session-wrapups/<name>.pairs.json`: this file is your only source, not your memory of any session. Each pair has an `id`, a `kind`, the `agent` text (the agent's question, or null), the `user` text, `plain_yes`, and, for interjections, the `agent_reply`. Every pair gets a type and a direction-change label.
 
-A **direction change** is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach, and answers to open questions are not direction changes. An interjection that only asks for information or adds a new task is not one either.
+**Type**: the one subject the exchange is mainly about, for agent questions and interjections alike:
+
+| type | the exchange is about |
+|---|---|
+| `scope` | what to include, leave out or do first |
+| `requirements` | how the result should behave: edge cases, UX, data, acceptance |
+| `design` | how to build it: approach, structure, libraries, data model |
+| `context` | facts the agent lacks: environment, credentials, where something lives, conventions |
+| `review` | checking a result: "does this look right?", "the button is broken" |
+| `go-ahead` | permission to continue or to take an action: proceed, commit, push, delete |
+
+**Direction change**: the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach, and answers to open questions are not direction changes. An interjection that only asks for information or adds a new task is not one either. A `plain_yes` pair is never one.
 
 Write `.session-wrapups/<name>.labels.json` with every pair id labelled:
 
 ```json
 {"labeller": {"agent": "<claude-code|opencode>", "model": "<your model id>"},
  "labels": [
-   {"id": "q1", "direction_change": false},
-   {"id": "q3", "direction_change": true, "evidence": "Leave the unit tests and Karma as they are."}
+   {"id": "q1", "type": "context", "direction_change": false},
+   {"id": "q3", "type": "design", "direction_change": true, "evidence": "Leave the unit tests and Karma as they are."}
  ]}
 ```
 

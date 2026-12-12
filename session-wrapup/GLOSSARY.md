@@ -40,6 +40,10 @@ _Avoid_: Approval, confirmation
 A **Question pair** in which the user rejects or replaces an approach the agent stated or acted on. Clarifying details, preferences within the agent's approach and answers to open questions are not Direction changes.
 _Avoid_: Correction, pivot, steer
 
+**Question type**:
+The one subject a **Question pair** is mainly about: **Scope** (what to include, leave out or do first), **Requirements** (how the result should behave), **Design** (how to build it), **Context** (facts the agent lacks), **Review** (checking a result) or **Go-ahead** (permission to continue or act). Approval prompts for tool use are not Question pairs.
+_Avoid_: Question category, question kind
+
 **Waiting time**:
 Time in a **Session** during which the agent is blocked on the user: between the end of an agent turn and the next user message, and while a question dialog is open.
 _Avoid_: Idle time, user time

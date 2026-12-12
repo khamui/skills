@@ -2,6 +2,7 @@
 import re
 
 WRAPUP_CMD = "/session-wrapup"
+QUESTION_TYPES = ("scope", "requirements", "design", "context", "review", "go-ahead")
 PLAIN_YES = re.compile(
     r"^(y|yes|yep|yeah|yup|ok|okay|k|sure|go|go ahead|go for it|do it|proceed|continue|"
     r"sounds good|looks good|lgtm|perfect|great|fine|alright|right|correct|exactly|agreed|"
@@ -97,17 +98,18 @@ def _clip(text, n):
 
 
 def questions(events):
-    """Return (pairs, stats). Pairs are Agent questions and Interjections, minus Plain yes."""
+    """Return (pairs, stats). Pairs are Agent questions and Interjections; Plain yes answers are
+    flagged `plain_yes` (labelled for their type, never shown). A Plain yes without a question is no pair."""
     pairs, stats = [], {"agent_questions": 0, "plain_yes": 0, "interjections": 0}
     last_agent_text, first_user_seen, pending_reply = None, False, None
 
     def add(kind, ts, agent, user, plain):
+        p = {"id": "q%d" % (len(pairs) + 1), "kind": kind, "ts": ts,
+             "agent": agent, "user": user, "agent_reply": None, "plain_yes": plain}
+        pairs.append(p)
         if plain:
             stats["plain_yes"] += 1
             return None
-        p = {"id": "q%d" % (len(pairs) + 1), "kind": kind, "ts": ts,
-             "agent": agent, "user": user, "agent_reply": None}
-        pairs.append(p)
         return p
 
     for ev in events:
@@ -153,7 +155,7 @@ def questions(events):
                 stats["interjections"] += 1
                 pending_reply = add("interjection", ev["ts"], None, _clip(ev["text"], 600), False)
             last_agent_text = None
-    stats["shown"] = len(pairs)
+    stats["shown"] = sum(1 for p in pairs if not p["plain_yes"])
     return pairs, stats
 
 

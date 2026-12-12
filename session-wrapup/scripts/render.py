@@ -4,6 +4,7 @@ from html import escape
 from string import Template
 
 import category
+from analyze import QUESTION_TYPES
 from util import fmt_duration, fmt_tokens, local_time, read_json
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "template.html")
@@ -212,9 +213,20 @@ def questions(r, pairs, labels):
                % (st["agent_questions"], st["plain_yes"], st["interjections"], st["shown"],
                   '<span style="color:#B3261E;font-weight:600">%s</span>' % _plural(dcs, "direction change")
                   if labelled else '<span class="faint">not labelled</span>'))
+    types = [by_id.get(p["id"], {}).get("type") for p in pairs]
+    if labelled:
+        n = {t: types.count(t) for t in QUESTION_TYPES}
+        line = " · ".join("%d %s" % (n[t], t) for t in QUESTION_TYPES if n[t])
+        untyped = sum(1 for t in types if t not in QUESTION_TYPES)
+        if untyped:
+            line += (" · " if line else "") + "%d untyped" % untyped
+        summary += '<br><span title="incl. plain yes">by type: %s</span>' % e(line or "none")
     items = []
     for p in sorted(pairs, key=lambda p: p["ts"] or 0):
+        if p.get("plain_yes"):
+            continue
         lab = by_id.get(p["id"], {})
+        qt = lab.get("type") if lab.get("type") in QUESTION_TYPES else None
         dc = bool(lab.get("direction_change"))
         if p["kind"] == "agent_question":
             head = 'Agent: "%s"' % e(p["agent"])
@@ -230,7 +242,8 @@ def questions(r, pairs, labels):
             '<div class="body">%s</div></details>'
             % (" dc" if dc else "", mono(clock(r, p["ts"]), "muted").replace(
                 'class="mono muted"', 'class="mono muted" style="flex:none;font-size:11px"'),
-               head, '<span class="badge">Direction change</span>' if dc else "", body))
+               head, ('<span class="qtype">%s</span>' % e(qt) if qt else "")
+               + ('<span class="badge">Direction change</span>' if dc else ""), body))
     return ('<section style="display:flex;flex-direction:column;gap:6px">'
             '<div class="row"><h2>Questions</h2><span class="muted" style="font-size:12px">%s</span></div>%s</section>'
             % (summary, "".join(items) or '<span class="faint" style="font-size:12px">none</span>'))

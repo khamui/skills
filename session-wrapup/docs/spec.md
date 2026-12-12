@@ -7,7 +7,7 @@ Visual target: [reference.html](reference.html). Match its layout and density.
 ## 1. Principles
 
 - **Facts only.** Show what a log, git or a public list states. Nothing is inferred or guessed: when a value isn't recorded, show "—" or leave it out.
-- **Facts first.** Everything except one label (**Direction change**) comes from git, the session log, local files and models.dev. No scores, verdicts or prose.
+- **Facts first.** Everything except two labels (**Question type**, **Direction change**) comes from git, the session log, local files and models.dev. No scores, verdicts or prose.
 - **Minimal tokens.** Scripts do all extraction and rendering. The model only labels **Question pairs**. The model never writes HTML.
 - **Run in a new session.** The user starts a fresh session in the repo and runs `/session-wrapup`. The recorded **Session** is never modified.
 - **One Wrap-up per Session.** No side-by-side view. The user opens two Wrap-ups.
@@ -118,6 +118,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 - **Plain yes**: a short pure affirmation (yes / ok / go ahead / sure / 👍, ≤ 5 words, no further instruction). Counted, not shown.
 - Every other pair is a `<details>`. The summary shows the time + the agent quote (or "You said: …"). The expanded view shows the user's answer (for Interjections: the agent's reply in between too).
 - Direction changes get a red left border + badge.
+- Each shown pair carries a grey **Question type** badge. Below the summary: `by type: 2 scope · 3 design · 4 go-ahead`, counting all pairs including plain yes; pairs without a valid type count as `untyped`.
 
 **Subagents** (above Questions, omitted when none ran)
 - Summary: `N subagents · M tool calls · total duration · cost`.
@@ -134,16 +135,16 @@ Times in the header, Questions and Subagents show the date too (`MM-DD HH:MM`) w
 
 **Footer**: git range, log path or session id, labeller (agent · model), notes (e.g. ticket fetch failed).
 
-## 7. The only model step: direction-change labels
+## 7. The only model step: labelling pairs
 
-`<name>.pairs.json` holds the non-plain-yes pairs. The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
+`<name>.pairs.json` holds all pairs; plain-yes ones carry `"plain_yes": true` (typed, never shown, never a direction change). The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
 
 ```json
 {"labeller": {"agent": "claude-code", "model": "claude-opus-5-5"},
- "labels": [{"id": "q3", "direction_change": true, "evidence": "Leave the unit tests and Karma as they are."}]}
+ "labels": [{"id": "q3", "type": "design", "direction_change": true, "evidence": "Leave the unit tests and Karma as they are."}]}
 ```
 
-Definition: *a direction change is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach and answers to open questions are not direction changes.* Evidence must be a verbatim quote from the user's message. Existing labels are never re-labelled.
+Definition: *a direction change is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach and answers to open questions are not direction changes.* Types: `scope` (what to include, leave out or do first), `requirements` (how the result should behave), `design` (how to build it), `context` (facts the agent lacks), `review` (checking a result), `go-ahead` (permission to continue or act); one per pair, for agent questions and interjections alike. Evidence must be a verbatim quote from the user's message. Existing labels are never re-labelled.
 
 ## 8. Design rules
 
