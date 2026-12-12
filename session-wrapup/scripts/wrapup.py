@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -287,12 +288,51 @@ def _model_card(s, cat, tok):
             "peak_context": tok["peak_context"], "tokens": tok, "cost": cost, "cost_source": source}
 
 
-def _name(out_dir, branch, session_id):
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", branch or "session").strip("-") or "session"
-    existing = read_json(os.path.join(out_dir, name + ".json"))
-    if existing and existing.get("session", {}).get("id") != session_id:
-        name += "-" + re.sub(r"[^A-Za-z0-9]", "", session_id)[:6]
-    return name
+OUT_SUFFIXES = (".html", ".json", ".pairs.json", ".labels.json")
+
+
+SLUG_WORDS = 3
+_STOP = {"a", "an", "the", "and", "or", "of", "for", "to", "in", "on", "with", "at", "by", "from", "is", "it",
+         "this", "that", "be", "as", "into", "via", "lets", "let", "please", "can", "you", "we", "i"}
+
+
+def slug(text, words=SLUG_WORDS):
+    """The first few meaningful words of text, lowercase ASCII, joined by '-'."""
+    text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    out = [w for w in re.findall(r"[a-z0-9]+", text) if w not in _STOP]
+    return "-".join(out[:words])
+
+
+def _name(agent, session_id, start, ticket_number=None, kind=None, title=None):
+    """<start date>-<agent>-<first 8 chars of the session id>-<slug>: unique per Session, readable.
+
+    The slug is ticket-<n>-<kind> when the first prompt references a Ticket, else the Session title."""
+    sid = re.sub(r"[^A-Za-z0-9]", "", re.sub(r"^ses_", "", session_id or ""))[:8] or "session"
+    day = local_time(start, "%Y-%m-%d") if start else "undated"
+    name = "%s-%s-%s" % (day, "claude" if agent == "claude-code" else agent, sid)
+    if ticket_number is not None:
+        tail = slug("ticket %s %s" % (ticket_number, kind or ""))
+    else:
+        tail = slug(title)
+    return name + ("-" + tail if tail else "")
+
+
+def _replace_previous(out_dir, session_id):
+    """Delete every earlier wrap-up of this Session (any name, labels included); return the names removed."""
+    removed = []
+    for f in sorted(os.listdir(out_dir)) if os.path.isdir(out_dir) else []:
+        if not f.endswith(".json") or f.endswith((".pairs.json", ".labels.json")):
+            continue
+        rec = read_json(os.path.join(out_dir, f)) or {}
+        if isinstance(rec, dict) and (rec.get("session") or {}).get("id") == session_id:
+            name = f[:-len(".json")]
+            for suffix in OUT_SUFFIXES:
+                try:
+                    os.remove(os.path.join(out_dir, name + suffix))
+                except OSError:
+                    pass
+            removed.append(name)
+    return removed
 
 
 def collect(args):
@@ -332,7 +372,9 @@ def collect(args):
     kind = category.classify(edits, tests, _home_of(s.get("cwd"), [root] + gitinfo.worktrees(root)), branch)
     card = features.chips(s)
     out_dir = os.path.join(root, gitinfo.OUT_DIR)
-    name = _name(out_dir, branch, s["session_id"])
+    name = _name(s["agent"], s["session_id"], t["start"], num, (kind or {}).get("kind"),
+                 chosen.get("title") or s.get("title") or s.get("first_prompt"))
+    replaced = _replace_previous(out_dir, s["session_id"])
     record = {
         "schema": SCHEMA, "generated": time.time(), "name": name,
         "session": {"agent": s["agent"], "agent_version": s.get("agent_version"), "id": s["session_id"],
@@ -363,14 +405,9 @@ def collect(args):
     print("name: %s" % name)
     print("wrote: %s" % os.path.join(out_dir, name + ".json"))
     print("pairs: %d -> %s" % (len(pairs), os.path.join(out_dir, name + ".pairs.json")))
-    if os.path.exists(labels):
-        have = {l.get("id"): l for l in (read_json(labels) or {}).get("labels") or [] if isinstance(l, dict)}
-        untyped = [p["id"] for p in pairs if have.get(p["id"], {}).get("type") not in analyze.QUESTION_TYPES]
-        if untyped:
-            print("labels: TYPES MISSING for %s -> add them to %s, keep everything else" % (", ".join(untyped), labels))
-        else:
-            print("labels: already exist, keep them (%s)" % labels)
-    elif pairs:
+    for old in replaced:
+        print("replaced: earlier wrap-up %s of this session" % old)
+    if pairs:
         print("labels: MISSING -> write %s" % labels)
     else:
         print("labels: none needed")

@@ -31,7 +31,7 @@ Per **Run**:
 7. The model labels the pairs (section 7) into `<name>.labels.json`.
 8. `bin/wrapup render <name>` writes `.session-wrapups/<name>.html`.
 
-`<name>` = the branch with `/` replaced by `-`. Re-running for the same Session overwrites everything except `labels.json`. If a different Session already owns `<name>`, append `-<first 6 chars of session id>`.
+`<name>` = `<start date>-<agent>-<first 8 chars of the session id>-<slug>`, e.g. `2026-12-09-claude-878bf2ab-ticket-142-implement` or `2026-12-11-opencode-a1b2c3d4-refactor-order-services` (OpenCode's `ses_` prefix dropped): one name per Session, never shared with another. The slug has at most 3 words: `ticket-<n>-<kind>` when the first prompt references a Ticket, else the first meaningful words of the Session title (custom title, else the agent's title, else the first prompt; filler words like "and", "the" left out). Re-running for the same Session replaces its earlier wrap-up completely, labels included, whatever name it had.
 
 ## 3. Layout
 
@@ -150,14 +150,14 @@ Times in the header, Questions and Subagents show the date too (`MM-DD HH:MM`) w
 
 ## 7. The only model step: labelling pairs
 
-`<name>.pairs.json` holds all pairs; plain-yes ones carry `"plain_yes": true` (typed, never shown, never a direction change). Shown pairs have ids `q1, q2, …`, plain-yes pairs `y1, y2, …`. If labels exist but some pair lacks a type, collect prints `labels: TYPES MISSING for <ids>` and the model adds only those types. The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
+`<name>.pairs.json` holds all pairs; plain-yes ones carry `"plain_yes": true` (typed, never shown, never a direction change). Shown pairs have ids `q1, q2, …`, plain-yes pairs `y1, y2, …`. The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
 
 ```json
 {"labeller": {"agent": "claude-code", "model": "claude-opus-5-5"},
  "labels": [{"id": "q3", "type": "design", "direction_change": true, "evidence": "Leave the unit tests and Karma as they are."}]}
 ```
 
-Definition: *a direction change is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach and answers to open questions are not direction changes.* Types: `scope` (what to include, leave out or do first), `requirements` (how the result should behave), `design` (how to build it), `context` (facts the agent lacks), `review` (checking a result), `go-ahead` (permission to continue or act); one per pair, for agent questions and interjections alike. Evidence must be a verbatim quote from the user's message. Existing labels are never re-labelled.
+Definition: *a direction change is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach and answers to open questions are not direction changes.* Types: `scope` (what to include, leave out or do first), `requirements` (how the result should behave), `design` (how to build it), `context` (facts the agent lacks), `review` (checking a result), `go-ahead` (permission to continue or act); one per pair, for agent questions and interjections alike. Evidence must be a verbatim quote from the user's message. Labels belong to one collect run; re-collecting deletes them and the pairs are labelled again.
 
 ## 8. Design rules
 

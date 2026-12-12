@@ -492,8 +492,10 @@ class EndToEndTest(unittest.TestCase):
         with redirect_stdout(out):
             wrapup.main(["collect", "last", "--offline"])
         self.assertIn("labels: MISSING", out.getvalue())
+        name = out.getvalue().split("name: ", 1)[1].split()[0]
+        self.assertRegex(name, r"^2026-12-1[01]-claude-[A-Za-z0-9]{1,8}-ticket-214-implement$")
         d = os.path.join(self.repo, ".session-wrapups")
-        rec = json.loads(read(os.path.join(d, "T214-claude.json")))
+        rec = json.loads(read(os.path.join(d, name + ".json")))
         self.assertEqual([f["path"] for f in rec["git"]["files"]], ["playwright.config.ts"])
         self.assertEqual(rec["git"]["files"][0]["added"], 50)
         self.assertEqual(rec["git"]["diffs"]["playwright.config.ts"]["hidden"], 51 - 40)
@@ -504,19 +506,16 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(rec["agent_card"]["instructions"][0], {"scope": "project", "file": "CLAUDE.md", "chars": 400})
         self.assertEqual((rec["model_card"]["provider"], rec["model_card"]["cost"]), (None, None))  # nothing logged
         self.assertIn("ticket #214", " ".join(rec["notes"]))  # no remote -> note, no ticket
-        pairs = json.loads(read(os.path.join(d, "T214-claude.pairs.json")))
-        with open(os.path.join(d, "T214-claude.labels.json"), "w", encoding="utf-8") as f:
+        pairs = json.loads(read(os.path.join(d, name + ".pairs.json")))
+        with open(os.path.join(d, name + ".labels.json"), "w", encoding="utf-8") as f:
             json.dump({"labeller": {"agent": "claude-code", "model": "test"},
                        "labels": [{"id": pairs[0]["id"], "type": "design", "direction_change": True,
                                    "evidence": "Leave the unit tests and Karma as they are."}]
                                  + [{"id": p["id"], "type": "go-ahead", "direction_change": False}
                                     for p in pairs if p["plain_yes"]]}, f)
-        out = io.StringIO()
-        with redirect_stdout(out):
-            wrapup.main(["collect", "last", "--offline"])
-            wrapup.main(["render", "T214-claude"])
-        self.assertIn("labels: TYPES MISSING for q2, q3, q4", out.getvalue())
-        html = read(os.path.join(d, "T214-claude.html"))
+        with redirect_stdout(io.StringIO()):
+            wrapup.main(["render", name])
+        html = read(os.path.join(d, name + ".html"))
         self.assertIn("1 direction change", html)
         self.assertIn("Direction change", html)
         n_plain = sum(p["plain_yes"] for p in pairs)
@@ -538,6 +537,30 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual([x["key"] for x in rec["permissions"]["rows"]], ["edits", "shell", "read", "delegate"])
         self.assertIn('<span class="pd denied">you denied</span><span class="mono">Edit: x</span>', html)
         self.assertNotIn("$", html.split("<body>")[1].split("<footer")[0].replace("$0", ""))
+
+    def test_name_slug(self):
+        self.assertEqual(wrapup.slug("Explore scrolling and bus starring"), "explore-scrolling-bus")
+        self.assertEqual(wrapup.slug("Refactör the Order-Services, please!"), "refactor-order-services")
+        self.assertEqual(wrapup._name("opencode", "ses_a1b2c3d4e5", None, title="Fix login"),
+                         "undated-opencode-a1b2c3d4-fix-login")
+        self.assertEqual(wrapup._name("claude-code", "abc", None, 142, "implement", "ignored"),
+                         "undated-claude-abc-ticket-142-implement")
+
+    def test_recollect_replaces_earlier_wrapup(self):
+        with redirect_stdout(io.StringIO()):
+            wrapup.main(["collect", "last", "--offline"])
+        d = os.path.join(self.repo, ".session-wrapups")
+        name = [f for f in os.listdir(d) if f.endswith(".pairs.json")][0][:-len(".pairs.json")]
+        shutil.copy(os.path.join(d, name + ".json"), os.path.join(d, "T214-claude.json"))  # older branch-named copy
+        for n in (name, "T214-claude"):
+            with open(os.path.join(d, n + ".labels.json"), "w") as f:
+                f.write("{}")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            wrapup.main(["collect", "last", "--offline"])
+        self.assertIn("replaced: earlier wrap-up T214-claude", out.getvalue())
+        self.assertIn("labels: MISSING", out.getvalue())
+        self.assertEqual(sorted(os.listdir(d)), [name + ".json", name + ".pairs.json"])
 
 
 if __name__ == "__main__":
