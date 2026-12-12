@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import analyze  # noqa: E402
+import category  # noqa: E402
 import models  # noqa: E402
 import wrapup  # noqa: E402
 from adapters import claude_code, opencode  # noqa: E402
@@ -196,7 +197,41 @@ class FactsOnlyTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class KindTest(unittest.TestCase):
+    def test_rule(self):
+        root = "/repo"
+        self.assertEqual(category.classify([], 0, root)["kind"], "idea")
+        self.assertEqual(category.classify(["/repo/docs/spec.md", "/repo/README.md"], 0, root)["kind"], "spec")
+        self.assertEqual(category.classify(["/repo/src/a.ts", "/repo/README.md"], 0, root)["kind"], "implement")
+        self.assertEqual(category.classify([], 2, root)["kind"], "implement")
+        # files outside the repo (scratchpad, agent memory) don't count
+        self.assertEqual(category.classify(["/tmp/x.py", "/home/u/.claude/memory/a.md"], 0, root)["kind"], "idea")
+
+    def test_branch_prefix_overrides(self):
+        k = category.classify(["/repo/src/a.ts"], 3, "/repo", "idea/pricing")
+        self.assertEqual((k["kind"], k["source"], k["code_files"]), ("idea", "branch", 1))
+        self.assertEqual(category.classify([], 0, "/repo", "feat/e2e")["kind"], "implement")
+        self.assertEqual(category.classify([], 0, "/repo", "docs/adr")["kind"], "spec")
+        self.assertEqual(category.classify([], 0, "/repo", "featherweight")["source"], "rule")
+
+    def test_edited_paths(self):
+        self.assertEqual(category.edited_paths("Edit", {"file_path": "/r/a.ts"}), ["/r/a.ts"])
+        self.assertEqual(category.edited_paths("write", {"filePath": "b.md"}), ["b.md"])
+        self.assertEqual(category.edited_paths("patch", {"patchText": "*** Update File: c.py\n@@"}), ["c.py"])
+        self.assertEqual(category.edited_paths("Read", {"file_path": "/r/a.ts"}), [])
+
+
 class AnalyzeTest(unittest.TestCase):
+    def test_test_command_must_start_a_runner(self):
+        yes = ["npx playwright test", "cd e2e && npx playwright test | tail", "CI=1 npm run test:unit",
+               "cd /repo; pytest -q", "ng test --watch=false", "python -m pytest tests/"]
+        no = ["grep -n x playwright.config.ts", "node -e \"require('playwright')\"",
+              "ls node_modules | grep -i jest", "cat TESTS.md", "git log --grep test"]
+        for c in yes:
+            self.assertTrue(analyze.is_test_command(c), c)
+        for c in no:
+            self.assertFalse(analyze.is_test_command(c), c)
+
     def test_plain_yes(self):
         for t in ("yes", "Yes!", "ok go ahead", "👍", "sounds good"):
             self.assertTrue(analyze.is_plain_yes(t), t)
@@ -318,11 +353,15 @@ class EndToEndTest(unittest.TestCase):
         os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp, "cache")
         self.old_cwd = os.getcwd()
         os.chdir(self.repo)
-        self.old_list = opencode.list_sessions
+        self.old_list, self.old_export = opencode.list_sessions, opencode.export
         opencode.list_sessions = lambda *a, **k: []
 
+        def no_export(*a, **k):
+            raise opencode.OpenCodeError("export disabled in tests")
+        opencode.export = no_export
+
     def tearDown(self):
-        opencode.list_sessions = self.old_list
+        opencode.list_sessions, opencode.export = self.old_list, self.old_export
         os.chdir(self.old_cwd)
         for k, v in self.old.items():
             if v is None:
@@ -363,6 +402,14 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("1 wrap-up session hidden", out.getvalue())
         self.assertIn("(active now)", out.getvalue())
         self.assertIn("Playwright E2E", out.getvalue())
+        self.assertEqual(by_id["sub1"]["kind"]["kind"], "idea")
+        self.assertIsNone(by_id["ses_x"]["kind"])  # export unavailable -> kind unknown, with a note
+        self.assertTrue(any(n.startswith("opencode: kind unknown") for n in notes))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            wrapup.main(["list", "idea"])
+        self.assertIn("Subfolder fix", out.getvalue())
+        self.assertNotIn("abc", out.getvalue().split("\n", 1)[1])
 
     def test_collect_label_render(self):
         out = io.StringIO()
@@ -392,6 +439,9 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("1 direction change", html)
         self.assertIn("Direction change", html)
         self.assertIn("23/24", html)
+        self.assertEqual((rec["kind"]["kind"], rec["kind"]["test_runs"], rec["kind"]["code_files"]),
+                         ("implement", 2, 0))  # the denied Edit doesn't count
+        self.assertIn('class="kind implement"', html)
         self.assertEqual(rec["subagents"][0]["type"], "Explore")
         self.assertEqual((rec["subagents"][0]["tool_calls"], rec["subagents"][0]["tokens_in"]), (2, 200))
         self.assertIn("Find booking routes", html)

@@ -44,6 +44,10 @@ _Avoid_: Correction, pivot, steer
 Time in a **Session** during which the agent is blocked on the user: between the end of an agent turn and the next user message, and while a question dialog is open.
 _Avoid_: Idle time, user time
 
+**Kind**:
+What a **Session** did, from the files it changed and the tests it ran, or set by a branch prefix: **Implement** (code changed or tests run), **Spec** (only docs changed) or **Idea** (nothing changed).
+_Avoid_: Category, type, label
+
 **Base**:
 The commit a **Run** started from; the **Wrap-up**'s code changes are measured from Base to the branch head.
 _Avoid_: Start commit, parent

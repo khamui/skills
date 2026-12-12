@@ -159,14 +159,15 @@ def questions(events):
 
 # ---------- tests ----------
 
-TEST_CMD = re.compile(
-    r"\b(test|tests|e2e|spec|vitest|jest|karma|playwright|cypress|pytest|go test|cargo test|"
-    r"mvn test|gradle test|gradlew test|rspec|phpunit|dotnet test|mix test)\b")
-# Test invocations whose runner can't be told from the command or output: exit code only.
-SCRIPT_TEST = re.compile(r"\b(npm|pnpm|yarn|bun)( run)? (test|e2e)[\w:-]*|\bmake (test|check)\b|"
-                         r"\bng (test|e2e)\b|\b(mvn|gradle|gradlew|dotnet|mix) test\b|\brspec\b|\bphpunit\b")
-NOT_TEST =re.compile(r"^\s*(git|ls|cat|grep|rg|find|head|tail|sed|awk|echo|npm (i|install|ci)\b|"
-                      r"pnpm (i|install|add)\b|yarn add|pip install|which|cd \S+ && (git|ls|cat))")
+# A test run = a command segment that starts a test runner (after optional env vars, `time`, `timeout N`).
+_SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
+_PREFIX = re.compile(r"^(?:\w+=\S*\s+|time\s+|timeout\s+\S+\s+|exec\s+)*")
+TEST_START = re.compile(
+    r"^(?:(?:npx|bunx|pnpm\s+(?:exec|dlx)|yarn|uvx|poetry\s+run|uv\s+run)\s+)?"
+    r"(?:playwright\s+test|vitest|jest|karma\s+start|cypress\s+run|pytest|python3?\s+-m\s+pytest|"
+    r"ng\s+(?:test|e2e)|go\s+test|cargo\s+test|mvn\s+\S*\s*test|\./gradlew\s+test|gradle\s+test|"
+    r"dotnet\s+test|mix\s+test|rspec|phpunit|vendor/bin/phpunit|make\s+(?:test|check)|"
+    r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|e2e)[\w:-]*)\b")
 
 
 def _runner(cmd, out):
@@ -231,6 +232,30 @@ def _parse(runner, out):
     return None
 
 
+def is_test_command(cmd):
+    """A shell command that starts a test runner in one of its segments, judged from the command alone."""
+    if not isinstance(cmd, str):
+        return False
+    for seg in _SEGMENTS.split(cmd):
+        seg = _PREFIX.sub("", seg.strip())
+        if TEST_START.match(seg):
+            return True
+    return False
+
+
+def edits_and_tests(events):
+    """(edited file paths, number of test commands) from tool events."""
+    import category
+    edits, tests = [], 0
+    for ev in events:
+        if ev["kind"] != "tool" or ev.get("denied"):
+            continue
+        edits += category.edited_paths(ev.get("name"), ev.get("input"))
+        if is_test_command((ev.get("input") or {}).get("command")):
+            tests += 1
+    return edits, tests
+
+
 def test_runs(events):
     """Last run per suite: {"unit": {...}, "e2e": {...}}."""
     suites = {}
@@ -238,11 +263,9 @@ def test_runs(events):
         if ev["kind"] != "tool" or ev.get("denied"):
             continue
         cmd = (ev.get("input") or {}).get("command")
-        if not isinstance(cmd, str) or not TEST_CMD.search(cmd) or NOT_TEST.match(cmd):
+        if not is_test_command(cmd):
             continue
         runner = _runner(cmd, ev.get("output"))
-        if runner is None and not SCRIPT_TEST.search(cmd):
-            continue
         result = _parse(runner, ev.get("output")) if runner else None
         suite = "e2e" if runner in ("Playwright", "Cypress") or "e2e" in cmd.lower() else "unit"
         suites[suite] = {"runner": runner, "command": cmd[:200], "exit_code": ev.get("exit_code"),

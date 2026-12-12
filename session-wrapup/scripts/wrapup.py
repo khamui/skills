@@ -16,13 +16,14 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import analyze  # noqa: E402
+import category  # noqa: E402
 import features  # noqa: E402
 import gitinfo  # noqa: E402
 import models  # noqa: E402
 import project  # noqa: E402
 import ticket  # noqa: E402
 from adapters import claude_code, opencode  # noqa: E402
-from util import fmt_duration, local_time, read_json, write_json  # noqa: E402
+from util import cache_dir, fmt_duration, local_time, read_json, write_json  # noqa: E402
 
 SCHEMA = 1
 ACTIVE_SECONDS = 120
@@ -55,18 +56,25 @@ def discover(root):
         if (p["first_prompt"] or "").lstrip().startswith(analyze.WRAPUP_CMD):
             hidden += 1
             continue
+        branch = p["branch"] or history.at(p["start"])
+        edits = [f for name, inp in p["tool_calls"] for f in category.edited_paths(name, inp)]
+        tests = sum(1 for name, inp in p["tool_calls"] if analyze.is_test_command(inp.get("command")))
         sessions.append({"agent": "claude-code", "id": p["id"], "title": p["title"],
-                         "first_prompt": p["first_prompt"] or "", "branch": p["branch"] or history.at(p["start"]),
+                         "first_prompt": p["first_prompt"] or "", "branch": branch,
                          "model": p["model"], "start": p["start"], "last": p["last"],
+                         "kind": category.classify(edits, tests, _home_of(p["cwd"], [root] + trees), branch),
                          "ref": {"agent": "claude-code", "path": path}})
     try:
         for o in opencode.list_sessions(root):
             if o["directory"] and not any(_inside(o["directory"], r) for r in [root] + trees):
                 continue
             title = o["title"] or ""
+            branch = history.at(o["start"])
             sessions.append({"agent": "opencode", "id": o["id"], "title": title, "first_prompt": "",
-                             "branch": history.at(o["start"]), "model": None, "start": o["start"],
-                             "last": o["last"] or o["start"], "ref": {"agent": "opencode", "id": o["id"]}})
+                             "branch": branch, "model": None, "start": o["start"],
+                             "last": o["last"] or o["start"],
+                             "kind": _opencode_kind(o, root, branch, notes),
+                             "ref": {"agent": "opencode", "id": o["id"]}})
     except opencode.OpenCodeError as e:
         if "not on PATH" not in str(e):
             notes.append("opencode: %s" % e)
@@ -79,12 +87,45 @@ def discover(root):
     return sessions, hidden, notes
 
 
+def _home_of(cwd, roots):
+    """The repo root or worktree a session ran in."""
+    for r in sorted(roots, key=len, reverse=True):
+        if _inside(cwd, r):
+            return r
+    return roots[0]
+
+
+def _opencode_kind(o, root, branch, notes):
+    """Kind for an OpenCode session from its export, cached until the session changes."""
+    path = os.path.join(cache_dir(), "opencode", re.sub(r"[^A-Za-z0-9_-]", "_", o["id"]) + ".json")
+    cached = read_json(path)
+    if not (cached and cached.get("last") == o["last"]):
+        if any(n.startswith("opencode: kind") for n in notes):
+            return None  # an export already failed in this run; don't wait on each one
+        try:
+            s = opencode.load(opencode.export(o["id"], cwd=root, timeout=30))
+        except opencode.OpenCodeError as e:
+            if not any(n.startswith("opencode: kind") for n in notes):
+                notes.append("opencode: kind unknown for some sessions (%s)" % e)
+            return None
+        edits, tests = analyze.edits_and_tests(s["events"])
+        cached = {"last": o["last"], "edits": edits, "tests": tests}
+        write_json(path, cached)
+    return category.classify(cached["edits"], cached["tests"], root, branch)
+
+
 def _label(s):
     return s["title"] or re.sub(r"\s+", " ", s["first_prompt"]).strip() or "(no title)"
 
 
+KIND_WORDS = {"impl": "implement", "implement": "implement", "implementation": "implement",
+              "spec": "spec", "specs": "spec", "docs": "spec", "idea": "idea", "ideas": "idea"}
+
+
 def matches(s, text):
     low = text.lower()
+    if low in KIND_WORDS:
+        return bool(s.get("kind")) and s["kind"]["kind"] == KIND_WORDS[low]
     fields = (s["title"], s["first_prompt"], s["branch"], s["id"])
     if any(low in (f or "").lower() for f in fields):
         return True
@@ -263,6 +304,8 @@ def collect(args):
     if s.get("cut") and s.get("logged_cost"):
         notes.append("cost is the agent's session total and includes the part after /session-wrapup")
     pairs, qstats = analyze.questions(s["events"])
+    edits, tests = analyze.edits_and_tests(s["events"])
+    kind = category.classify(edits, tests, _home_of(s.get("cwd"), [root] + gitinfo.worktrees(root)), branch)
     card = features.chips(s)
     out_dir = os.path.join(root, gitinfo.OUT_DIR)
     name = _name(out_dir, branch, s["session_id"])
@@ -277,6 +320,7 @@ def collect(args):
                 "commits": len(commits), "commits_outside_session": outside,
                 "uncommitted_files": gitinfo.uncommitted(root)},
         "ticket": tk,
+        "kind": kind,
         "project": project.facts(root, base),
         "agent_card": {"name": card["name"], "version": s.get("agent_version"),
                        "version_source": s.get("agent_version_source", "log"), "chips": card["chips"],
@@ -318,7 +362,7 @@ def cmd_list(args):
     if not shown:
         print("No sessions found for %s%s" % (root, " matching %r" % args.text if args.text else ""))
     else:
-        print("#    last active  dur      agent · model                  branch                   title"
+        print("#    kind   last active  dur      agent · model                  branch                   title"
               "                                       id")
         for i, x in shown:
             agent = "%s · %s" % ("claude" if x["agent"] == "claude-code" else x["agent"],
@@ -330,8 +374,10 @@ def cmd_list(args):
             mark = "★" if x["current_branch"] else " "
             if x["active"]:
                 title += " (active now)"
-            print("%-3d %s %-12s %-8s %-30s %-24s %-43s %s" % (
-                i, mark, last, dur, agent[:30], (x["branch"] or "—")[:24], title, x["id"][:8] if x["agent"] == "claude-code" else x["id"]))
+            k = x.get("kind")
+            kind = (category.SHORT[k["kind"]] + ("*" if k["source"] == "branch" else "")) if k else "?"
+            print("%-3d %s %-6s %-12s %-8s %-30s %-24s %-43s %s" % (
+                i, mark, kind, last, dur, agent[:30], (x["branch"] or "—")[:24], title, x["id"][:8] if x["agent"] == "claude-code" else x["id"]))
     rest = []
     if len(numbered) > len(shown):
         rest.append("+ %d more · wrapup list --all" % (len(numbered) - len(shown)))
@@ -339,6 +385,8 @@ def cmd_list(args):
         rest.append("%d wrap-up session%s hidden" % (hidden, "" if hidden == 1 else "s"))
     if any(x["current_branch"] for _, x in shown):
         rest.append("★ = on the current branch")
+    if any(x.get("kind") and x["kind"]["source"] == "branch" for _, x in shown):
+        rest.append("* = kind from branch prefix")
     if rest:
         print(" · ".join(rest))
     for n in notes:

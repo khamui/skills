@@ -76,8 +76,8 @@ def list_sessions(cwd, n=100):
     return [s for s in out if s["id"]]
 
 
-def export(session_id, cwd=None):
-    data = _json(_cli(["session", "export", session_id], cwd=cwd, timeout=120))
+def export(session_id, cwd=None, timeout=120):
+    data = _json(_cli(["session", "export", session_id], cwd=cwd, timeout=timeout))
     if not isinstance(data, dict) or "messages" not in data:
         raise OpenCodeError("`opencode session export %s` returned no session JSON" % session_id)
     return data

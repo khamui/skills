@@ -3,6 +3,7 @@ import os
 from html import escape
 from string import Template
 
+import category
 from util import fmt_duration, fmt_tokens, local_time, read_json
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "template.html")
@@ -50,6 +51,17 @@ def _tests_line(p):
     return s
 
 
+KIND_LABEL = {"implement": "Implement", "spec": "Spec / docs", "idea": "Idea"}
+
+
+def kind_badge(r):
+    k = r.get("kind")
+    if not k:
+        return ""
+    return ('<span class="kind %s" title="%s">%s</span>'
+            % (k["kind"], e(category.explain(k)), KIND_LABEL[k["kind"]] + (" · branch" if k["source"] == "branch" else "")))
+
+
 def header(r):
     s, g, t, p, tk = r["session"], r["git"], r["session_card"]["timing"], r["project"], r["ticket"]
     title = ("#%d · %s" % (tk["number"], tk["title"])) if tk else (s["branch"] or s["id"])
@@ -80,13 +92,13 @@ def header(r):
             '<div class="ticket">%s</div></details>'
             % (mono(link), e(tk["title"]), e(tk["source"]), fetched, e(tk["body"].strip() or "(no description)")))
     return (
-        '<header><div class="row"><h1 style="margin:0;font-size:18px;font-weight:600">%s</h1>%s%s</div>'
+        '<header><div class="row">%s<h1 style="margin:0;font-size:18px;font-weight:600">%s</h1>%s%s</div>'
         '<div class="facts mono">%s</div>'
         '<div style="display:flex;gap:8px;align-items:flex-start">'
         '<span class="mono muted" style="flex:none;font-size:11px;padding-top:2px">prompt</span>'
         '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
         '<span style="white-space:pre-wrap">%s</span>%s</div></div></header>'
-        % (e(title), mono(e(meta), "muted") .replace('class="mono muted"', 'class="mono muted" style="font-size:12px"'),
+        % (kind_badge(r), e(title), mono(e(meta), "muted") .replace('class="mono muted"', 'class="mono muted" style="font-size:12px"'),
            flag_html, facts, e(s["first_prompt"]), ticket_html))
 
 

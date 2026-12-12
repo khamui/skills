@@ -12,11 +12,11 @@ The launcher is `bin/wrapup` inside this skill's base directory. If no base dire
 
 ## 1. Pick the session
 
-Run `wrapup list`. Add `--all` if the user's argument is `all`; otherwise pass the argument as a filter (`wrapup list <argument>`: `#214`, a title or branch fragment, a session id). It prints this repo's sessions from both agents, numbered: ★ rows are on the current branch and come first, then the rest by last activity, and a footer line says how many more exist.
+Run `wrapup list`. Add `--all` if the user's argument is `all`; otherwise pass the argument as a filter (`wrapup list <argument>`: `#214`, a title or branch fragment, a session id, or a kind: `impl`, `spec`, `idea`). It prints this repo's sessions from both agents, numbered: ★ rows are on the current branch and come first, then the rest by last activity, and a footer line says how many more exist.
 
 The user can't see command output, so copy the whole printed table, footer and `note:` lines included, into your message as a code block, unchanged. Then ask which one to wrap up:
 
-- With a question tool (AskUserQuestion, `question`): offer up to 3 rows as options, ★ rows first. Label `#n title`, description `agent · model · branch · last active · duration`. If exactly one ★ row is not marked "(active now)", put it first and mark it "(Recommended)". The user types any other row number from the table via "Other", or `all` to see every session (then list again with `--all` and ask again). "(active now)" means the session had activity in the last 2 minutes; this wrap-up session can be one of them.
+- With a question tool (AskUserQuestion, `question`): offer up to 3 rows as options, ★ rows first. Label `#n title`, description `kind · agent · model · branch · last active · duration`. If exactly one ★ row is not marked "(active now)", put it first and mark it "(Recommended)". The user types any other row number from the table via "Other", or `all` to see every session (then list again with `--all` and ask again). "(active now)" means the session had activity in the last 2 minutes; this wrap-up session can be one of them.
 - Without one: ask for a row number, or `all`.
 
 The chosen row number is the `<selector>`. If the argument matched exactly one row, use it without asking.
