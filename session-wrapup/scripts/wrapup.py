@@ -66,7 +66,6 @@ def discover(root):
         sessions.append({"agent": "claude-code", "id": p["id"], "title": p["title"],
                          "first_prompt": p["first_prompt"] or "", "branch": branch,
                          "model": p["model"], "start": p["start"], "last": p["last"],
-                         "end": _end(p["last"], p["final_wait"]),
                          "kind": category.classify(edits, tests, _home_of(p["cwd"], [root] + trees), branch),
                          "ref": {"agent": "claude-code", "path": path}})
     try:
@@ -75,11 +74,10 @@ def discover(root):
                 continue
             title = o["title"] or ""
             branch = history.at(o["start"])
-            kind, end = _opencode_facts(o, root, branch, notes)
             sessions.append({"agent": "opencode", "id": o["id"], "title": title, "first_prompt": "",
                              "branch": branch, "model": None, "start": o["start"],
-                             "last": o["last"] or o["start"], "end": end or o["last"] or o["start"],
-                             "kind": kind,
+                             "last": o["last"] or o["start"],
+                             "kind": _opencode_kind(o, root, branch, notes),
                              "ref": {"agent": "opencode", "id": o["id"]}})
     except opencode.OpenCodeError as e:
         if "not on PATH" not in str(e):
@@ -101,30 +99,23 @@ def _home_of(cwd, roots):
     return roots[0]
 
 
-def _end(last, final):
-    """Where a Session's timing ends: before a final wait over an hour (unclosed), else its last activity."""
-    if final and final[1] - final[0] > analyze.UNCLOSED_WAIT:
-        return final[0]
-    return last
-
-
-def _opencode_facts(o, root, branch, notes):
-    """(kind, timing end) for an OpenCode session from its export, cached until the session changes."""
+def _opencode_kind(o, root, branch, notes):
+    """Kind for an OpenCode session from its export, cached until the session changes."""
     path = os.path.join(cache_dir(), "opencode", re.sub(r"[^A-Za-z0-9_-]", "_", o["id"]) + ".json")
     cached = read_json(path)
-    if not (cached and cached.get("last") == o["last"] and "end" in cached):
+    if not (cached and cached.get("last") == o["last"]):
         if any(n.startswith("opencode: kind") for n in notes):
-            return None, None  # an export already failed in this run; don't wait on each one
+            return None  # an export already failed in this run; don't wait on each one
         try:
             s = opencode.load(opencode.export(o["id"], cwd=root, timeout=30))
         except opencode.OpenCodeError as e:
             if not any(n.startswith("opencode: kind") for n in notes):
                 notes.append("opencode: kind unknown for some sessions (%s)" % e)
-            return None, None
+            return None
         edits, tests = analyze.edits_and_tests(s["events"])
-        cached = {"last": o["last"], "edits": edits, "tests": tests, "end": analyze.timing(s["events"])["end"]}
+        cached = {"last": o["last"], "edits": edits, "tests": tests}
         write_json(path, cached)
-    return category.classify(cached["edits"], cached["tests"], root, branch), cached["end"]
+    return category.classify(cached["edits"], cached["tests"], root, branch)
 
 
 def _label(s):
@@ -386,10 +377,13 @@ def collect(args):
     analyze.cut_at_wrapup(s)
     notes = []
     branch = s.get("branch") or chosen.get("branch") or gitinfo.current_branch(root)
-    base, head, note = gitinfo.resolve_range(root, branch, args.base, args.head)
+    t = analyze.timing(s["events"])
+    home = _home_of(s.get("cwd"), [root] + gitinfo.worktrees(root))
+    base, head, note, range_source = gitinfo.resolve_range(root, branch, args.base, args.head,
+                                                           t["start"], t["end"], home)
     if note:
         notes.append(note)
-    t = analyze.timing(s["events"])
+    branches = gitinfo.BranchHistory(home).during(t["start"], t["end"]) if t["start"] else []
     files = gitinfo.changed_files(root, base, head)
     diffs = {}
     for f in files:
@@ -425,7 +419,8 @@ def collect(args):
                     "title": chosen.get("title") or s.get("title"),
                     "resumed": bool(s.get("resumed")), "cut_at_wrapup": s.get("cut", False),
                     "first_prompt": s.get("first_prompt", "")},
-        "git": {"base": base, "head": head, "files": files, "diffs": diffs,
+        "git": {"base": base, "head": head, "range_source": range_source, "branches": branches or [branch],
+                "files": files, "diffs": diffs,
                 "commits": len(commits), "commits_outside_session": outside,
                 "uncommitted_files": gitinfo.uncommitted(root)},
         "ticket": tk,
@@ -472,16 +467,13 @@ def cmd_list(args):
     if not shown:
         print("No sessions found for %s%s" % (root, " matching %r" % args.text if args.text else ""))
     else:
-        print("#    kind   last active  dur       agent · model                  branch                   title"
+        print("#    kind   last active  dur      agent · model                  branch                   title"
               "                                       id")
         for i, x in shown:
             agent = "%s · %s" % ("claude" if x["agent"] == "claude-code" else x["agent"],
                                  re.sub(r"^claude-", "", x["model"] or "?"))
             last = local_time(x["last"], "%m-%d %H:%M") if x["last"] else "?"
-            end = x.get("end") or x["last"]
-            dur = fmt_duration(end - x["start"]) if end and x["start"] else "?"
-            if end and x["last"] and end < x["last"]:
-                dur += "+"
+            dur = fmt_duration(x["last"] - x["start"]) if x["last"] and x["start"] else "?"
             title = re.sub(r"\s+", " ", _label(x))
             title = title if len(title) <= 42 else title[:41] + "…"
             mark = "★" if x["current_branch"] else " "
@@ -489,7 +481,7 @@ def cmd_list(args):
                 title += " (active now)"
             k = x.get("kind")
             kind = (category.SHORT[k["kind"]] + ("*" if k["source"] == "branch" else "")) if k else "?"
-            print("%-3d %s %-6s %-12s %-9s %-30s %-24s %-43s %s" % (
+            print("%-3d %s %-6s %-12s %-8s %-30s %-24s %-43s %s" % (
                 i, mark, kind, last, dur, agent[:30], (x["branch"] or "—")[:24], title, x["id"][:8] if x["agent"] == "claude-code" else x["id"]))
     rest = []
     if len(numbered) > len(shown):
@@ -500,8 +492,6 @@ def cmd_list(args):
         rest.append("★ = on the current branch")
     if any(x.get("kind") and x["kind"]["source"] == "branch" for _, x in shown):
         rest.append("* = kind from branch prefix")
-    if any((x.get("end") or 0) < (x["last"] or 0) for _, x in shown):
-        rest.append("+ = unclosed: left open, a final wait over 1h isn't counted")
     if rest:
         print(" · ".join(rest))
     for n in notes:

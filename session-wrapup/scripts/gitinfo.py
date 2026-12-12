@@ -41,6 +41,15 @@ class BranchHistory:
         self.moves.reverse()
         self.current = current_branch(root)
 
+    def during(self, start, end):
+        """Branches checked out from start to end, in order (consecutive repeats collapsed)."""
+        seq = [self.at(start)] + [to for t, _, to in self.moves if start < t <= end]
+        out = []
+        for b in seq:
+            if b and not re.fullmatch(r"[0-9a-f]{7,40}", b) and (not out or out[-1] != b):
+                out.append(b)
+        return out
+
     def at(self, ts):
         if not ts:
             return None
@@ -67,19 +76,55 @@ def rev(root, ref):
     return run(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=root).strip()
 
 
-def resolve_range(root, branch, base=None, head=None):
-    """Return (base_sha, head_sha, note). Base = merge-base with the default branch."""
-    head_sha = rev(root, head or branch or "HEAD")
-    if base:
-        return rev(root, base), head_sha, None
+# Reflog actions that create the commit HEAD then points at.
+_COMMIT_ACTION = re.compile(r"^(commit( \((amend|merge|initial)\))?|merge \S+|cherry-pick|revert|rebase.*\(finish\))")
+
+
+def session_commits(root, start, end):
+    """(HEAD when the Session started, [sha of each commit made during it, oldest first]) from the HEAD reflog."""
+    out = try_run(["git", "reflog", "show", "HEAD", "--date=unix", "--format=%H|%gd|%gs"], cwd=root) or ""
+    entries = []
+    for line in out.splitlines():
+        m = re.match(r"([0-9a-f]{40})\|HEAD@\{(\d+)\}\|(.*)$", line)
+        if m:
+            entries.append((int(m.group(2)), m.group(1), m.group(3)))
+    entries.reverse()  # oldest first
+    before = [sha for t, sha, _ in entries if t <= start]
+    made = [sha for t, sha, subject in entries if start <= t <= end + 60 and _COMMIT_ACTION.match(subject)]
+    return (before[-1] if before else None), made
+
+
+def is_ancestor(root, a, b):
+    return try_run(["git", "merge-base", "--is-ancestor", a, b], cwd=root) is not None
+
+
+def resolve_range(root, branch, base=None, head=None, start=None, end=None, home=None):
+    """Return (base_sha, head_sha, note, source).
+
+    Explicit --base/--head win. Otherwise the Session's own commits from the reflog: HEAD when it started ..
+    the last commit it made (any branch). Without such commits: merge-base of the branch with the default branch."""
+    if base or head:
+        head_sha = rev(root, head or branch or "HEAD")
+        base_sha = rev(root, base) if base else run(["git", "merge-base", default_branch(root) or head_sha,
+                                                        head_sha], cwd=root).strip()
+        return base_sha, head_sha, None, "given"
+    if start:
+        b, made = session_commits(home or root, start, end or start)
+        if b and made and is_ancestor(root, b, made[-1]):
+            h = made[-1]
+            other = [c for c in made if not is_ancestor(root, c, h)]
+            note = ("%d commits made in the session are on other branches and not included"
+                    % len(other)) if other else None
+            return b, h, note, "reflog"
+    head_sha = rev(root, branch or "HEAD")
     d = default_branch(root)
     if not d:
         raise SystemExit("No default branch found; pass --base <commit>.")
     base_sha = run(["git", "merge-base", d, head_sha], cwd=root).strip()
     note = None
     if base_sha == head_sha:
-        note = "branch has no commits beyond %s; pass --base to choose a range" % d
-    return base_sha, head_sha, note
+        note = "no commits in the session and the branch has none beyond %s; pass --base to choose a range" % d
+    return base_sha, head_sha, note, "branch"
 
 
 def remote_url(root):

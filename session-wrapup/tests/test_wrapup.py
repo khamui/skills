@@ -179,6 +179,45 @@ class PermissionsTest(unittest.TestCase):
                          [("Approve the plan: Rewrite?", "Keep the old API.", "model")])
 
 
+class SessionRangeTest(unittest.TestCase):
+    """The code changes of a Session that moved across branches: base = HEAD at start, head = its last commit."""
+
+    def test_range_from_reflog(self):
+        import gitinfo
+        root = tempfile.mkdtemp()
+        try:
+            def at(t):
+                return dict(os.environ, GIT_AUTHOR_DATE="@%d +0000" % t, GIT_COMMITTER_DATE="@%d +0000" % t,
+                            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                            GIT_COMMITTER_EMAIL="t@t")
+
+            def commit(t, name):
+                with open(os.path.join(root, name), "w") as f:
+                    f.write(name)
+                git(root, "add", name, env=at(t))
+                git(root, "commit", "-qm", name, env=at(t))
+
+            T = 1_800_000_000
+            git(root, "init", "-qb", "main", env=at(T))
+            commit(T, "a")                                   # before the session
+            git(root, "checkout", "-qb", "polish", env=at(T + 200))
+            commit(T + 300, "b")
+            git(root, "checkout", "-qb", "fix", env=at(T + 400))
+            commit(T + 500, "c")
+            git(root, "checkout", "-q", "main", env=at(T + 600))
+            commit(T + 900, "later")                         # after the session
+            base, head, note, source = gitinfo.resolve_range(root, "main", start=T + 100, end=T + 700)
+            self.assertEqual(source, "reflog")
+            self.assertEqual(base, gitinfo.rev(root, "main~1"))
+            self.assertEqual(head, gitinfo.rev(root, "fix"))
+            self.assertEqual([f["path"] for f in gitinfo.changed_files(root, base, head)], ["b", "c"])
+            self.assertEqual(gitinfo.BranchHistory(root).during(T + 100, T + 700), ["main", "polish", "fix", "main"])
+            # no commits in the window: falls back to the branch range
+            self.assertEqual(gitinfo.resolve_range(root, "main", start=T + 1000, end=T + 1100)[3], "branch")
+        finally:
+            shutil.rmtree(root)
+
+
 class ClaudeAdapterTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -335,21 +374,6 @@ class AnalyzeTest(unittest.TestCase):
             self.assertTrue(analyze.is_test_command(c), c)
         for c in no:
             self.assertFalse(analyze.is_test_command(c), c)
-
-    def test_unclosed_session(self):
-        h = 3600
-        ev = lambda kind, t, end=None: {"kind": kind, "ts": t, "end_ts": end}
-        base = [ev("user", 0), ev("assistant", 60), ev("tool", 100, 200), ev("assistant", 300)]
-        # back after 2h in between, more messages after: counted as waiting, as before
-        t = analyze.timing(base + [ev("user", 300 + 2 * h), ev("assistant", 400 + 2 * h), ev("user", 500 + 2 * h),
-                                   ev("assistant", 600 + 2 * h)])
-        self.assertEqual((t["unclosed"], t["waiting"]), (None, 2 * h + 100))
-        # back after 2h at the end: timing stops where the wait began
-        t = analyze.timing(base + [ev("user", 300 + 2 * h), ev("assistant", 350 + 2 * h)])
-        self.assertEqual((t["total"], t["waiting"], t["end"]), (300, 0, 300))
-        self.assertEqual(t["unclosed"], {"left": 300, "resumed": 300 + 2 * h, "wait": 2 * h})
-        self.assertEqual(wrapup._end(9999, (300, 300 + 2 * h)), 300)
-        self.assertEqual(wrapup._end(9999, (300, 300 + h - 1)), 9999)
 
     def test_plain_yes(self):
         for t in ("yes", "Yes!", "ok go ahead", "👍", "sounds good", "yes to all"):
@@ -560,7 +584,9 @@ class EndToEndTest(unittest.TestCase):
             wrapup.main(["render", name])
         html = read(os.path.join(d, name + ".html"))
         self.assertIn("1 direction change", html)
-        self.assertIn("<title>Session wrap-up: Implement #214</title>", html)  # no title, ticket not fetched
+        self.assertIn("<title>Session wrap-up: Implement #214</title>", html)
+        self.assertIn('<input type="checkbox" checked> waiting for you', html)
+        self.assertIn('<span class="w-on">30m 00s</span><span class="w-off">12m 00s</span>', html)  # no title, ticket not fetched
         self.assertIn('font-weight:600">Implement #214</h1>', html)
         self.assertIn("Direction change", html)
         n_plain = sum(p["plain_yes"] for p in pairs)

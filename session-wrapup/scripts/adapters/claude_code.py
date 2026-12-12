@@ -66,7 +66,7 @@ def peek(path):
     """Cheap metadata for the session list: one pass, JSON-parsing only the lines that matter."""
     info = {"id": os.path.basename(path)[:-len(".jsonl")], "path": path, "cwd": None, "branch": None,
             "model": None, "start": None, "last": None, "title": None, "ai_title": None,
-            "first_prompt": None, "tool_calls": {}, "final_wait": None}
+            "first_prompt": None, "tool_calls": {}}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if '"timestamp"' not in line and "title" not in line and '"summary"' not in line:
@@ -85,7 +85,6 @@ def peek(path):
             if t not in ("user", "assistant") or not e.get("timestamp") or e.get("isSidechain"):
                 continue
             ts = parse_iso(e["timestamp"])
-            prev = info["last"]
             info["start"] = info["start"] or ts
             info["last"] = ts
             info["cwd"] = info["cwd"] or e.get("cwd")
@@ -105,13 +104,10 @@ def peek(path):
                     if (isinstance(b, dict) and b.get("type") == "tool_result"
                             and (rejected or _blocks_text(b.get("content")).startswith(_DENIED))):
                         info["tool_calls"].pop(b.get("tool_use_id"), None)
-            if t == "user" and '"tool_result"' not in line:
+            if t == "user" and info["first_prompt"] is None:
                 ev = _user_event(e, ts)
                 if ev and ev["kind"] == "user":
-                    if info["first_prompt"] is None:
-                        info["first_prompt"] = ev["text"]
-                    elif prev is not None:
-                        info["final_wait"] = (prev, ts)  # the wait before the latest user message
+                    info["first_prompt"] = ev["text"]
     info["title"] = info["title"] or info["ai_title"]
     info["tool_calls"] = list(info["tool_calls"].values())
     return info

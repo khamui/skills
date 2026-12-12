@@ -29,34 +29,11 @@ def is_plain_yes(text):
 
 # ---------- timing ----------
 
-UNCLOSED_WAIT = 3600  # a final wait longer than this means the Session was left open
-
-
-def final_wait(events):
-    """(index of the last user message, when the wait before it began), or None."""
-    last, seen, final = None, False, None
-    for i, ev in enumerate(events):
-        if ev["kind"] == "user":
-            if seen and last is not None:
-                final = (i, last)
-            seen = True
-        last = max(last or 0, ev.get("end_ts") or ev["ts"])
-    return final
-
-
 def timing(events):
-    """Total duration, waiting time, working time (seconds).
-
-    Unclosed: when the last user message came more than UNCLOSED_WAIT after the agent finished, the Session
-    was left open; timing stops where that wait began and the rest is reported, not counted."""
-    unclosed = None
-    f = final_wait(events)
-    if f and events[f[0]]["ts"] - f[1] > UNCLOSED_WAIT:
-        unclosed = {"left": f[1], "resumed": events[f[0]]["ts"], "wait": events[f[0]]["ts"] - f[1]}
-        events = events[:f[0]]
+    """Total duration, waiting time, working time (seconds)."""
     times = [ev["ts"] for ev in events] + [ev["end_ts"] for ev in events if ev.get("end_ts")]
     if not times:
-        return {"start": None, "end": None, "total": 0, "waiting": 0, "working": 0, "unclosed": unclosed}
+        return {"start": None, "end": None, "total": 0, "waiting": 0, "working": 0}
     start, end = min(times), max(times)
     waiting, last = 0.0, None
     seen_user = False
@@ -70,8 +47,7 @@ def timing(events):
         last = max(last or 0, ev.get("end_ts") or ev["ts"])
     total = end - start
     waiting = min(waiting, total)
-    return {"start": start, "end": end, "total": total, "waiting": waiting, "working": total - waiting,
-            "unclosed": unclosed}
+    return {"start": start, "end": end, "total": total, "waiting": waiting, "working": total - waiting}
 
 
 # ---------- counts ----------

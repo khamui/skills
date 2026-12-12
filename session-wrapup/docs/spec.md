@@ -61,7 +61,8 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 | OpenCode sessions | Only via `opencode session list` / `opencode session export <id>` (JSON). Never parse its storage directly. The adapter reads both export shapes: v1 `{info, parts}` messages and v2 flat messages (`type`, `content`, `model{id, providerID}`, per-message `tokens`/`cost`). An export with no user messages is an error, never a silently empty session. |
 | Agent version | From the log, else `claude --version` / `opencode --version`. |
 | Code changes | `git diff --numstat` / `--name-status` / hunks for `base..head`, always excluding `.session-wrapups/`. |
-| Base / head | Base = `git merge-base <default branch> <branch>`; head = the branch's last commit. `--base` / `--head` override. |
+| Base / head | `--base` / `--head` win. Otherwise, from the HEAD reflog of the worktree the Session ran in: base = HEAD when the Session started, head = the last commit made during it (commit, amend, merge, cherry-pick, revert, finished rebase), on whichever branch. Commits made in the Session that aren't ancestors of head (a separate branch) are named in a note. A Session without commits falls back to base = `git merge-base <default branch> <branch>`, head = the branch's last commit. The footer says which rule was used. |
+| Branches | The branches checked out during the Session, in order, from the reflog (e.g. `main → ui-polish-round → fix-early-clicks → main`), shown in the header. |
 | Ticket | `#<n>` in the first prompt. If `origin` is on github.com: `gh issue view <n> --json title,body,labels,createdAt`. If GitLab (host contains "gitlab" or glab knows it): `glab issue view <n> -F json`. Record the fetch time. CLI missing or not logged in → omit the block and add a footer note. |
 | Model specs | models.dev `api.json`, cached in `~/.cache/session-wrapup/models.json` and refreshed when older than 7 days. Fields: context window, max output, prices. Used only for an exact match of the provider *named in the log* + model id; no fallback to other providers or similar model names. One exception, for the context window only: Claude Code logs name no provider, so a `claude-*` model id (Anthropic's own id format) is looked up under `anthropic`, and the source says so. |
 | Project facts | At Base, via `git ls-files` / `git show`. Stack-independent (section 6). |
@@ -110,7 +111,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 - Subagent cost follows the same rules per subagent; Claude Code records cost per model, not per subagent, so its subagent rows show "—".
 
 **Session card**
-- Total duration (first to last event, before any cut). **Unclosed**: if the last user message came more than 1h after the agent finished, the Session was left open; timing (total, waiting, working, header times) stops where that wait began. Everything after it still counts for questions, permissions, tokens and files. The header gets a flag `unclosed · left open 3h 11m` (hover: when you left and came back) and the card a row "Left open, not counted". Long waits earlier in the Session are counted as waiting time. The session list marks such durations with `+`.
+- Total duration (first to last event, before any cut). A checkbox "waiting for you" (ticked by default, CSS only) switches the big number to working time only ("total without waiting"), drops the waiting part of the bar and strikes through the waiting row. Long waits, e.g. a Session left open overnight, are never cut.
 - Bar: agent working vs. **Waiting time**. Waiting time = from the end of an agent turn to the next user message, plus time spent in question dialogs. Time spent in permission prompts can't be told apart from tool runtime in either log, so it counts as working time.
 - A user message that is only a **Plain yes** without a preceding question (e.g. "continue") counts as plain yes, not as an Interjection.
 - Turns · tool calls · subagents · subagent tool calls; compactions.
@@ -169,7 +170,7 @@ Definition: *a direction change is when the agent stated or acted on approach X,
 - 13 px base, 11–12 px mono for data, 4–8 px paddings, max-width 1240 px, white background.
 - Inter + JetBrains Mono via the Google Fonts `<link>`, falling back to system fonts.
 - Colors: ink `#16181D`, muted `#55585F`, borders `#E2E2DC`, green `#1F7A4D`, red `#B3261E`, blue `#2457C5`, amber `#E0A458`.
-- Native `<details>` only, no JavaScript. One self-contained HTML file.
+- Native `<details>` and a CSS-only checkbox (`:has()`), no JavaScript. One self-contained HTML file.
 
 ## 9. Acceptance
 

@@ -83,7 +83,8 @@ def header(r):
         same_day = local_time(t["start"], "%Y%m%d") == local_time(t["end"], "%Y%m%d")
         when = "%s %s–%s" % (local_time(t["start"], "%Y-%m-%d"), local_time(t["start"]),
                              local_time(t["end"], "%H:%M" if same_day else "%m-%d %H:%M"))
-    meta = " · ".join(x for x in (when, s["branch"], "%s..%s" % (g["base"][:7], g["head"][:7])) if x)
+    branches = " → ".join(g.get("branches") or [s["branch"] or ""])
+    meta = " · ".join(x for x in (when, branches, "%s..%s" % (g["base"][:7], g["head"][:7])) if x)
     flags = []
     if s.get("resumed"):
         flags.append("resumed session")
@@ -92,12 +93,6 @@ def header(r):
     if g.get("commits_outside_session"):
         flags.append("%s outside session" % _plural(len(g["commits_outside_session"]), "commit"))
     flag_html = "".join('<span class="flag">%s</span>' % e(f) for f in flags)
-    u = t.get("unclosed")
-    if u:
-        flag_html += ('<span class="flag" title="no message for %s after the agent finished at %s; you came back at %s. '
-                      'Timing stops at %s.">unclosed · left open %s</span>'
-                      % (fmt_duration(u["wait"]), clock(r, u["left"]), local_time(u["resumed"], "%m-%d %H:%M"),
-                         clock(r, u["left"]), fmt_duration(u["wait"])))
     facts = ('<span>stack: %s</span><span>app: %s source files · %s LOC</span><span>tests before: %s</span>'
              % (e(_stack_line(p)), p["source_files"], fmt_tokens(p["loc"]), e(_tests_line(p))))
     ticket_html = ""
@@ -221,25 +216,29 @@ def session_card(r):
     wpct = round(100 * t["working"] / total)
     tools = "%d · %d" % (c["turns"], c["tool_calls"])
     rows = ['<span>Agent working</span>%s' % mono(fmt_duration(t["working"])),
-            '<span style="color:#8A4B00">Waiting for you</span>%s' % mono(fmt_duration(t["waiting"])),
+            '<span class="wrow" style="color:#8A4B00">Waiting for you</span>%s'
+            % mono(fmt_duration(t["waiting"])).replace('class="mono ', 'class="mono wrow '),
             '<span>Turns · tool calls</span>%s' % mono(tools)]
     if c["subagents"]:
         rows.append('<span>Subagents · their tool calls</span>%s'
                     % mono("%d · %d" % (c["subagents"], c["subagent_tool_calls"])))
     rows.append('<span>Compactions</span>%s' % mono(c["compactions"]))
-    if t.get("unclosed"):
-        rows.append('<span class="muted">Left open, not counted</span>%s' % mono(fmt_duration(t["unclosed"]["wait"]), "muted"))
     for key, name in (("unit", "Unit"), ("e2e", "E2E")):
         x = sc["tests"].get(key)
         if x:
             rows.append(_test_row("%s%s" % (name, " (%s)" % x["runner"] if x.get("runner") else ""), x))
     if not sc["tests"]:
         rows.append('<span>Tests run</span>%s' % mono("none", "faint"))
+    # Unticking "waiting for you" (CSS only) shows the total without the time the agent waited on you.
     return (
-        '<section class="card"><h2>Session</h2><div class="big">%s <span style="font-size:12px;font-weight:400" '
-        'class="muted">total</span></div><div class="bar"><div style="width:%d%%;background:#16181D"></div>'
-        '<div style="width:%d%%;background:#E0A458"></div></div><div class="kv">%s</div></section>'
-        % (fmt_duration(t["total"]), wpct, 100 - wpct, "".join(rows)))
+        '<section class="card sess"><div style="display:flex;justify-content:space-between;align-items:baseline">'
+        '<h2>Session</h2><label class="wt"><input type="checkbox" checked> waiting for you</label></div>'
+        '<div class="big"><span class="w-on">%s</span><span class="w-off">%s</span> '
+        '<span style="font-size:12px;font-weight:400" class="muted"><span class="w-on">total</span>'
+        '<span class="w-off">total without waiting</span></span></div>'
+        '<div class="bar"><div class="seg-work" style="width:%d%%;background:#16181D"></div>'
+        '<div class="seg-wait" style="width:%d%%;background:#E0A458"></div></div><div class="kv">%s</div></section>'
+        % (fmt_duration(t["total"]), fmt_duration(t["working"]), wpct, 100 - wpct, "".join(rows)))
 
 
 def clock(r, ts):
@@ -447,7 +446,10 @@ def footer(r, labels):
     home = os.path.expanduser("~")
     if src.startswith(home):
         src = "~" + src[len(home):]
-    parts = ["source: git diff %s..%s" % (g["base"][:7], g["head"][:7]), "session log %s" % src]
+    how = {"reflog": " (HEAD at session start .. last commit made in the session, from the reflog)",
+           "branch": " (merge-base with the default branch .. branch head)", "given": " (range given)"}
+    parts = ["source: git diff %s..%s%s" % (g["base"][:7], g["head"][:7], how.get(g.get("range_source"), "")),
+             "session log %s" % src]
     lb = (labels or {}).get("labeller") or {}
     if lb:
         parts.append("labels: %s · %s" % (lb.get("agent", "?"), lb.get("model", "?")))
