@@ -176,7 +176,7 @@ class _Builder:
             exit_code = 1 if is_error else 0
         self.events.append({"kind": "tool", "ts": start, "end_ts": end, "name": name, "input": inp,
                             "output": output or err, "exit_code": exit_code, "is_error": is_error,
-                            "denied": rejected, "deny_reason": None})
+                            "denied": rejected, "deny_reason": None, "permission": None, "blocked": False})
 
     def request(self, ts, tokens, cost, model):
         r = _tokens(tokens, cost)
@@ -278,6 +278,7 @@ def load(data, source=None, child_loader=None):
         s["provider"], s["model"] = max(set(b.models), key=b.models.count)
     s["events"] = events
     s["subagents"] = []
+    s["permission_modes"] = []  # not read from the export; unknown whether OpenCode records them
     for call in b.children:
         child = child_loader(call["id"]) if child_loader else None
         if not child:
@@ -294,6 +295,8 @@ def load(data, source=None, child_loader=None):
             "requests": [e for e in cs["events"] if e["kind"] == "request"]
                         + [r for sub in cs["subagents"] for r in sub["requests"]],
             "tool_calls": sum(1 for e in cs["events"] if e["kind"] in ("tool", "question")),
+            "tools": [{"name": e["name"], "input": e["input"], "ts": e["ts"], "permission": None,
+                       "denied": e["denied"]} for e in cs["events"] if e["kind"] == "tool"],
         })
     s["subagents"].sort(key=lambda x: x["start"] or 0)
     first = next((ev for ev in events if ev["kind"] == "user"), None)

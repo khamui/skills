@@ -40,8 +40,20 @@ _Avoid_: Approval, confirmation
 A **Question pair** in which the user rejects or replaces an approach the agent stated or acted on. Clarifying details, preferences within the agent's approach and answers to open questions are not Direction changes.
 _Avoid_: Correction, pivot, steer
 
+**Permission prompt**:
+The harness asking the user to allow one tool call, as opposed to the model asking a question. Calls the harness allows or refuses on its own (by a rule, the mode or a classifier) are not prompts; a refused one is **Blocked**.
+_Avoid_: Approval, tool question
+
+**Blocked**:
+A tool call the harness refused on its own, without asking the user.
+_Avoid_: Denied (that is the user refusing a Permission prompt)
+
+**Stop source**:
+Who interrupted a **Session**: the **model** (an **Agent question**), the **harness** (a **Permission prompt** or a **Blocked** call) or **you** (an **Interjection**).
+_Avoid_: Origin, cause
+
 **Question type**:
-The one subject a **Question pair** is mainly about: **Scope** (what to include, leave out or do first), **Requirements** (how the result should behave), **Design** (how to build it), **Context** (facts the agent lacks), **Review** (checking a result) or **Go-ahead** (permission to continue or act). Approval prompts for tool use are not Question pairs.
+The one subject a **Question pair** is mainly about: **Scope** (what to include, leave out or do first), **Requirements** (how the result should behave), **Design** (how to build it), **Context** (facts the agent lacks), **Review** (checking a result) or **Go-ahead** (permission to continue or act). **Permission prompts** are not Question pairs.
 _Avoid_: Question category, question kind
 
 **Waiting time**:

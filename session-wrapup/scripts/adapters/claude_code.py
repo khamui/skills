@@ -24,6 +24,16 @@ BUILTIN_COMMANDS = {
 _DENIED ="The user doesn't want to proceed with this tool use"
 _SAID = "the user said:\n"
 _CLARIFY = "The user wants to clarify these questions"
+PLAN_TOOL = "ExitPlanMode"
+
+
+def permission(entry):
+    """The harness's permission decision logged with a tool result (Claude Code 2.1.329+), or None."""
+    pd = entry.get("permissionDecision")
+    if not isinstance(pd, dict) or not pd.get("decision"):
+        return None
+    return {"decision": pd["decision"], "source": pd.get("source"), "reason": pd.get("reasonType"),
+            "rule_source": pd.get("ruleSource"), "category": pd.get("classifierCategory")}
 
 
 def projects_root():
@@ -89,9 +99,10 @@ def peek(path):
                         info["tool_calls"][b.get("id")] = (b.get("name"), b.get("input") or {})
             else:
                 content = (e.get("message") or {}).get("content")
+                rejected = (permission(e) or {}).get("decision") == "reject"
                 for b in content if isinstance(content, list) else []:
                     if (isinstance(b, dict) and b.get("type") == "tool_result"
-                            and _blocks_text(b.get("content")).startswith(_DENIED)):
+                            and (rejected or _blocks_text(b.get("content")).startswith(_DENIED))):
                         info["tool_calls"].pop(b.get("tool_use_id"), None)
             if t == "user" and info["first_prompt"] is None:
                 ev = _user_event(e, ts)
@@ -180,16 +191,24 @@ def _subagents(path):
                 meta = json.load(m)
         except (OSError, ValueError):
             pass
-        seen, requests, tools, times = set(), [], 0, []
+        seen, requests, tools, times, calls = set(), [], 0, [], {}
         for e in _lines(f):
             if e.get("timestamp") and e.get("type") in ("user", "assistant"):
                 times.append(parse_iso(e["timestamp"]))
+            if e.get("type") == "user":
+                content = (e.get("message") or {}).get("content")
+                for b in content if isinstance(content, list) else []:
+                    if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                        calls[b["tool_use_id"]]["permission"] = permission(e)
             if e.get("type") != "assistant":
                 continue
             msg = e.get("message") or {}
             for b in msg.get("content") or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     tools += 1
+                    calls[b.get("id")] = {"name": b.get("name"), "input": b.get("input") or {},
+                                          "ts": parse_iso(e["timestamp"]) if e.get("timestamp") else None,
+                                          "permission": None}
             mid = msg.get("id")
             if mid and mid not in seen and msg.get("model") != "<synthetic>":
                 seen.add(mid)
@@ -199,7 +218,7 @@ def _subagents(path):
         out.append({"name": meta.get("agentType") or "subagent", "description": meta.get("description"),
                     "tool_use_id": meta.get("toolUseId"), "model": meta.get("model"),
                     "start": min(times) if times else None, "end": max(times) if times else None,
-                    "requests": requests, "tool_calls": tools})
+                    "requests": requests, "tool_calls": tools, "tools": list(calls.values())})
     return out
 
 
@@ -225,7 +244,11 @@ def load(path, with_subagents=True):
     events, pending, seen_msgs = [], {}, set()
     s = {"agent": AGENT, "agent_version": None, "session_id": os.path.basename(path)[:-len(".jsonl")],
          "source": path, "cwd": None, "branch": None, "model": None, "provider": None,
-         "resumed": False, "logged_cost": None}
+         "resumed": False, "logged_cost": None, "permission_modes": []}
+
+    def mode(m):
+        if m and m not in s["permission_modes"]:
+            s["permission_modes"].append(m)
 
     for e in _lines(path):
         t = e.get("type")
@@ -238,8 +261,12 @@ def load(path, with_subagents=True):
             s["logged_cost"] = {"total": e["totalCostUSD"],
                                 "by_model": {m: u.get("costUSD") for m, u in (e.get("modelUsage") or {}).items()},
                                 "unknown_model_cost": bool(e.get("hasUnknownModelCost"))}
+        if t == "permission-mode":
+            mode(e.get("permissionMode"))
         if t not in ("user", "assistant", "system") or not e.get("timestamp"):
             continue
+        if t == "user" and not e.get("isSidechain"):
+            mode(e.get("permissionMode"))
         if e.get("isSidechain"):
             continue
         ts = parse_iso(e["timestamp"])
@@ -270,9 +297,14 @@ def load(path, with_subagents=True):
                     continue
                 text = _blocks_text(b.get("content"))
                 ev["end_ts"] = ts
-                denied = text.startswith(_DENIED)
+                perm = permission(e)
+                denied = text.startswith(_DENIED) or (perm or {}).get("source") == "user_reject"
                 reason = text.split(_SAID, 1)[1].strip() if denied and _SAID in text else None
-                if ev["kind"] == "question":
+                if ev["kind"] == "question" and ev.get("plan"):
+                    # Plan approval: approving is a plain yes; a rejection carries the user's feedback.
+                    q = ev["questions"][0]["question"]
+                    ev["answers"] = {q: (reason or "rejected") if denied else "yes"}
+                elif ev["kind"] == "question":
                     if isinstance(tur, dict) and isinstance(tur.get("answers"), dict):
                         ev["answers"] = tur["answers"]
                         notes = tur.get("annotations") or {}
@@ -288,6 +320,8 @@ def load(path, with_subagents=True):
                     ev["exit_code"] = _exit_code(text, ev["is_error"])
                     ev["denied"] = denied
                     ev["deny_reason"] = reason
+                    ev["permission"] = perm
+                    ev["blocked"] = bool(perm and perm["decision"] == "reject" and not denied)
             continue
 
         # assistant
@@ -312,10 +346,18 @@ def load(path, with_subagents=True):
                                          "options": [o.get("label", "") for o in q.get("options") or []]}
                                         for q in qs if isinstance(q, dict)],
                           "answers": {}, "rejected": False}
+                elif b.get("name") == PLAN_TOOL:
+                    plan = ((b.get("input") or {}).get("plan") or "").strip()
+                    head = next((l.strip("# ").strip() for l in plan.splitlines() if l.strip()), "")
+                    ev = {"kind": "question", "ts": ts, "end_ts": None, "plan": True,
+                          "questions": [{"question": "Approve the plan%s?" % (": " + head if head else ""),
+                                         "options": []}],
+                          "answers": {}, "rejected": False}
                 else:
                     ev = {"kind": "tool", "ts": ts, "end_ts": None, "name": b.get("name"), "tool_id": b.get("id"),
                           "input": b.get("input") or {}, "output": "", "exit_code": None,
-                          "is_error": False, "denied": False, "deny_reason": None}
+                          "is_error": False, "denied": False, "deny_reason": None,
+                          "permission": None, "blocked": False}
                 pending[b.get("id")] = ev
                 events.append(ev)
 

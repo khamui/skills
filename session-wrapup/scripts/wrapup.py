@@ -26,6 +26,9 @@ from adapters import claude_code, opencode  # noqa: E402
 from util import cache_dir, fmt_duration, local_time, read_json, write_json  # noqa: E402
 
 SCHEMA = 1
+# Subagent types the agents ship with; a definition file of the same name in the repo or home wins.
+CLAUDE_BUILTIN_AGENTS = {"general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide", "fork"}
+OPENCODE_BUILTIN_AGENTS = {"general", "explore", "build", "plan"}
 ACTIVE_SECONDS = 120
 
 
@@ -230,13 +233,34 @@ def _cost(reqs, s, cat, default_model=None):
     return (cost, "api-price") if priced else (None, None)
 
 
-def _subagents(s, cat):
+def _subagent_def(agent, name, root):
+    """Where a subagent type is defined: project / user (read now) / plugin / built-in, or None if unknown."""
+    if not name:
+        return None
+    if ":" in name:
+        return "plugin"
+    home = os.path.expanduser("~")
+    if agent == "claude-code":
+        dirs = [("project", os.path.join(root, ".claude", "agents")), ("user", os.path.join(home, ".claude", "agents"))]
+        builtin = CLAUDE_BUILTIN_AGENTS
+    else:
+        dirs = [("project", os.path.join(root, ".opencode", d)) for d in ("agent", "agents")] + \
+               [("user", os.path.join(home, ".config", "opencode", d)) for d in ("agent", "agents")]
+        builtin = OPENCODE_BUILTIN_AGENTS
+    for where, d in dirs:
+        if os.path.isfile(os.path.join(d, name + ".md")):
+            return where
+    return "built-in" if name in builtin else None
+
+
+def _subagents(s, cat, root):
     out = []
     for sub in s.get("subagents") or []:
         reqs = sub.get("requests") or []
         cost, source = _cost(reqs, s, cat, sub.get("model"))
         start, end = sub.get("start"), sub.get("end")
-        out.append({"type": sub.get("name"), "description": sub.get("description"), "model": sub.get("model"),
+        out.append({"type": sub.get("name"), "defined": _subagent_def(s["agent"], sub.get("name"), root),
+                    "description": sub.get("description"), "model": sub.get("model"),
                     "start": start, "duration": (end - start) if start and end else None,
                     "tool_calls": sub.get("tool_calls", 0),
                     "tokens_in": sum(r["input"] + r["cache_write"] for r in reqs),
@@ -328,7 +352,8 @@ def collect(args):
                        "instructions": _instructions(s["agent"], root, base)},
         "model_card": _model_card(s, cat, tok),
         "session_card": {"timing": t, "counts": analyze.counts(s), "tests": analyze.test_runs(s["events"])},
-        "subagents": _subagents(s, cat),
+        "subagents": _subagents(s, cat, root),
+        "permissions": analyze.permissions(s),
         "questions": qstats,
         "notes": notes,
     }
@@ -339,7 +364,12 @@ def collect(args):
     print("wrote: %s" % os.path.join(out_dir, name + ".json"))
     print("pairs: %d -> %s" % (len(pairs), os.path.join(out_dir, name + ".pairs.json")))
     if os.path.exists(labels):
-        print("labels: already exist, keep them (%s)" % labels)
+        have = {l.get("id"): l for l in (read_json(labels) or {}).get("labels") or [] if isinstance(l, dict)}
+        untyped = [p["id"] for p in pairs if have.get(p["id"], {}).get("type") not in analyze.QUESTION_TYPES]
+        if untyped:
+            print("labels: TYPES MISSING for %s -> add them to %s, keep everything else" % (", ".join(untyped), labels))
+        else:
+            print("labels: already exist, keep them (%s)" % labels)
     elif pairs:
         print("labels: MISSING -> write %s" % labels)
     else:

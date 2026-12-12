@@ -106,16 +106,17 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 
 **Session card**
 - Total duration (first to last event, before any cut).
-- Bar: agent working vs. **Waiting time**. Waiting time = from the end of an agent turn to the next user message, plus time spent in question dialogs. Permission prompts can't be told apart from tool runtime in either log, so they count as working time.
+- Bar: agent working vs. **Waiting time**. Waiting time = from the end of an agent turn to the next user message, plus time spent in question dialogs. Time spent in permission prompts can't be told apart from tool runtime in either log, so it counts as working time.
 - A user message that is only a **Plain yes** without a preceding question (e.g. "continue") counts as plain yes, not as an Interjection.
 - Turns · tool calls · subagents · subagent tool calls; compactions.
 - Test results: shell tool calls whose command matches a known runner. Pass/total parsed for Vitest, Jest, Karma/Jasmine, Playwright, pytest; other runners show the exit code only. Suite = E2E if the runner is Playwright/Cypress or the command contains `e2e`, else unit. The last run per suite wins.
 
 **Questions**
 - Summary: `N agent questions · M plain yes · U your interjections · K shown · D direction changes`.
-- **Agent question**: an agent message ending in a question that the user then answers, or an AskUserQuestion answer (picked label + notes).
-- **Interjection**: any later user message that doesn't answer an Agent question, or a permission denial with a typed reason. Plain permission approve/deny is ignored.
-- **Plain yes**: a short pure affirmation (yes / ok / go ahead / sure / 👍, ≤ 5 words, no further instruction). Counted, not shown.
+- **Agent question**: an agent message ending in a question that the user then answers, an AskUserQuestion answer (picked label + notes), or a plan approval (Claude Code `ExitPlanMode`: approving is a plain yes, a rejection shows the user's feedback).
+- **Interjection**: any later user message that doesn't answer an Agent question, or a permission denial with a typed reason. Other permission decisions are in the Permissions section.
+- **Plain yes**: a short pure affirmation (yes / ok / go ahead / sure / yes to all / 👍, ≤ 5 words, no further instruction). Counted, not shown.
+- Each pair has a **source** dot: blue = the model asked (Agent question), black = you interjected.
 - Every other pair is a `<details>`. The summary shows the time + the agent quote (or "You said: …"). The expanded view shows the user's answer (for Interjections: the agent's reply in between too).
 - Direction changes get a red left border + badge.
 - Each shown pair carries a grey **Question type** badge. Below the summary: `by type: 2 scope · 3 design · 4 go-ahead`, counting all pairs including plain yes; pairs without a valid type count as `untyped`.
@@ -123,6 +124,18 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 **Subagents** (above Questions, omitted when none ran)
 - Summary: `N subagents · M tool calls · total duration · cost`.
 - Table, one row per subagent in start order: start, type + description, model, duration, tool calls, tokens in/out, cost. Type and description come from the spawning call (Claude Code `Agent` input / meta file, OpenCode `subagent` input); timing, tokens and tool calls from the subagent's own log. The prompt it was given is not shown.
+
+**Stopped by** (header line): `model asked N · harness asked A · blocked B · you interjected K · permission mode: M`. Model = Agent questions, harness = **Permission prompts** you answered plus calls the harness blocked, you = Interjections. A permission denial with a typed reason counts as harness and as an Interjection. Calls without a logged decision are listed as "not recorded"; if none has one, the harness part reads "harness not recorded".
+
+**Permissions** (below Questions, amber dot)
+- Every tool call of the Session and its subagents, one row per tool category: File edits, Shell, Read & search, Web, MCP & connectors (`mcp__*`), Subagents & skills, Other. Question dialogs and plan approvals are Agent questions, not rows here.
+- Columns: calls · auto (allowed by a rule, the mode or the classifier; hover shows the split) · you ✓ · you ✗ · blocked (the harness refused on its own) · not recorded (only when some call has no decision).
+- Source: Claude Code's `permissionDecision` on each tool result (2.1.329+): `source` `config` = harness, `user*` = you. Older logs: only denials are known (from the result text). OpenCode: denials from the tool error, everything else not recorded.
+- A collapsed list shows every call you approved or denied and every blocked call: time, decision, the call (shortened), the subagent and the rule source or classifier category.
+- Permission mode(s) from the log (`permission-mode` entries), in order of appearance.
+- Note under the table: auto depends on your settings and mode; you ✓ / ✗ and blocked are what to compare between runs.
+
+Subagent rows carry a blue dot (the model spawned them) and, when known, where the type is defined: `project` (`.claude/agents/`, `.opencode/agent/`), `user` (home folder, read now), `plugin` (name with `:`), `built-in` (shipped with the agent); otherwise nothing.
 
 Times in the header, Questions and Subagents show the date too (`MM-DD HH:MM`) when the Session spans more than one day.
 
@@ -137,7 +150,7 @@ Times in the header, Questions and Subagents show the date too (`MM-DD HH:MM`) w
 
 ## 7. The only model step: labelling pairs
 
-`<name>.pairs.json` holds all pairs; plain-yes ones carry `"plain_yes": true` (typed, never shown, never a direction change). The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
+`<name>.pairs.json` holds all pairs; plain-yes ones carry `"plain_yes": true` (typed, never shown, never a direction change). Shown pairs have ids `q1, q2, …`, plain-yes pairs `y1, y2, …`. If labels exist but some pair lacks a type, collect prints `labels: TYPES MISSING for <ids>` and the model adds only those types. The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
 
 ```json
 {"labeller": {"agent": "claude-code", "model": "claude-opus-5-5"},

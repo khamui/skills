@@ -104,6 +104,80 @@ def git(root, *args, env=None):
                    stderr=subprocess.DEVNULL, env=env)
 
 
+def permission_log():
+    """A Claude Code session whose tool results carry the harness's permission decisions."""
+    lines = [{"type": "permission-mode", "permissionMode": "default", "sessionId": "p"}]
+    n = [0]
+
+    def call(t, name, inp, result, decision, is_error=False):
+        n[0] += 1
+        tid = "p%d" % n[0]
+        lines.append({"type": "assistant", "timestamp": t, "cwd": "/repo", "message": {
+            "id": "pm%d" % n[0], "model": "claude-opus-5-5",
+            "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}], "usage": {}}})
+        lines.append({"type": "user", "timestamp": t, "cwd": "/repo", "permissionDecision": decision,
+                      "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                                               "content": result, "is_error": is_error}]}})
+
+    lines.append({"type": "user", "timestamp": ts(0), "cwd": "/repo", "permissionMode": "default",
+                  "message": {"role": "user", "content": "Do it"}})
+    call(ts(1), "Bash", {"command": "ls"}, "a", {"decision": "accept", "source": "config", "reasonType": "classifier"})
+    call(ts(2), "Edit", {"file_path": "src/a.ts"}, "ok", {"decision": "accept", "source": "user_temporary"})
+    call(ts(3), "Bash", {"command": "cat .env"}, "Permission for this action was denied by the Claude Code auto "
+         "mode classifier.", {"decision": "reject", "source": "config", "reasonType": "classifier",
+                              "classifierCategory": "unauthorized_access"}, True)
+    call(ts(4), "WebFetch", {"url": "https://example.com"}, "The user doesn't want to proceed with this tool use.",
+         {"decision": "reject", "source": "user_reject"}, True)
+    call(ts(5), "mcp__docs__read", {}, "x", {"decision": "accept", "source": "config", "reasonType": "rule",
+                                            "ruleSource": "localSettings"})
+    call(ts(6), "ExitPlanMode", {"plan": "# Add retry\n- step"}, "User has approved your plan.",
+         {"decision": "accept", "source": "user_temporary"})
+    call(ts(7), "ExitPlanMode", {"plan": "# Rewrite\n- step"}, "The user doesn't want to proceed with this tool use. "
+         "To tell you how to proceed, the user said:\nKeep the old API.", {"decision": "reject", "source": "user_reject"},
+         True)
+    call(ts(8), "Bash", {"command": "git status"}, "clean", None)  # older Claude Code: nothing recorded
+    return lines
+
+
+class PermissionsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        path = os.path.join(self.tmp, "p.jsonl")
+        with open(path, "w") as f:
+            for l in permission_log():
+                f.write(json.dumps(l) + "\n")
+        self.s = claude_code.load(path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_categories_and_decisions(self):
+        p = analyze.permissions(self.s)
+        rows = {r["key"]: r for r in p["rows"]}
+        self.assertEqual(p["modes"], ["default"])
+        self.assertEqual((rows["shell"]["calls"], rows["shell"]["auto"], rows["shell"]["blocked"],
+                          rows["shell"]["not_recorded"]), (3, 1, 1, 1))
+        self.assertEqual(rows["edits"]["approved"], 1)
+        self.assertEqual(rows["web"]["denied"], 1)
+        self.assertEqual(rows["mcp"]["auto_by"], {"rule (localSettings)": 1})
+        self.assertNotIn("other", rows)  # plan approvals are questions, not tool calls
+        self.assertEqual((p["asked"], p["blocked"]), (2, 1))
+        blocked = [d for d in rows["shell"]["details"] if d["decision"] == "blocked"][0]
+        self.assertEqual((blocked["call"], blocked["why"]), ("Bash: cat .env", "unauthorized_access"))
+
+    def test_blocked_call_is_no_edit_or_test(self):
+        blocked = [e for e in self.s["events"] if e["kind"] == "tool" and e.get("blocked")]
+        self.assertEqual([e["input"] for e in blocked], [{"command": "cat .env"}])
+
+    def test_plan_approval_is_a_model_question(self):
+        pairs, st = analyze.questions(self.s["events"])
+        self.assertEqual((st["agent_questions"], st["plain_yes"]), (2, 1))
+        shown = [p for p in pairs if not p["plain_yes"]]
+        self.assertEqual([p["id"] for p in pairs], ["y1", "q1"])  # q ids don't shift when plain yes pairs are added
+        self.assertEqual([(p["agent"], p["user"], p["source"]) for p in shown],
+                         [("Approve the plan: Rewrite?", "Keep the old API.", "model")])
+
+
 class ClaudeAdapterTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -235,9 +309,9 @@ class AnalyzeTest(unittest.TestCase):
             self.assertFalse(analyze.is_test_command(c), c)
 
     def test_plain_yes(self):
-        for t in ("yes", "Yes!", "ok go ahead", "👍", "sounds good"):
+        for t in ("yes", "Yes!", "ok go ahead", "👍", "sounds good", "yes to all"):
             self.assertTrue(analyze.is_plain_yes(t), t)
-        for t in ("yes but use port 4300", "no", "4300"):
+        for t in ("yes but use port 4300", "no", "4300", "yes to rest, Q2: no"):
             self.assertFalse(analyze.is_plain_yes(t), t)
 
     def test_runner_parsers(self):
@@ -437,8 +511,11 @@ class EndToEndTest(unittest.TestCase):
                                    "evidence": "Leave the unit tests and Karma as they are."}]
                                  + [{"id": p["id"], "type": "go-ahead", "direction_change": False}
                                     for p in pairs if p["plain_yes"]]}, f)
-        with redirect_stdout(io.StringIO()):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            wrapup.main(["collect", "last", "--offline"])
             wrapup.main(["render", "T214-claude"])
+        self.assertIn("labels: TYPES MISSING for q2, q3, q4", out.getvalue())
         html = read(os.path.join(d, "T214-claude.html"))
         self.assertIn("1 direction change", html)
         self.assertIn("Direction change", html)
@@ -455,6 +532,11 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("Find booking routes", html)
         self.assertIn("1 subagent · 2 tool calls · 14s", html)
         self.assertIn("… 11 more lines", html)
+        self.assertIn("model asked 3", html)
+        self.assertIn("harness asked 1 · blocked 0 · 5 calls not recorded", html)  # old log: only the denial is known (incl. 2 subagent calls)
+        self.assertIn("you interjected 2", html)
+        self.assertEqual([x["key"] for x in rec["permissions"]["rows"]], ["edits", "shell", "read", "delegate"])
+        self.assertIn('<span class="pd denied">you denied</span><span class="mono">Edit: x</span>', html)
         self.assertNotIn("$", html.split("<body>")[1].split("<footer")[0].replace("$0", ""))
 
 

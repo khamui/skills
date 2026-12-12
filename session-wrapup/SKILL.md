@@ -31,6 +31,7 @@ If it exits with a message about the range (e.g. the branch has no commits beyon
 
 - `labels: none needed` or `labels: already exist` → go to step 5. Existing labels are final.
 - `labels: MISSING` → step 4.
+- `labels: TYPES MISSING for <ids>` → step 4 for those ids only: add their entries or a `type` to them, and leave every existing `direction_change` and `evidence` as it is.
 
 ## 4. Label the pairs
 

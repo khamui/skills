@@ -94,13 +94,40 @@ def header(r):
             % (mono(link), e(tk["title"]), e(tk["source"]), fetched, e(tk["body"].strip() or "(no description)")))
     return (
         '<header><div class="row">%s<h1 style="margin:0;font-size:18px;font-weight:600">%s</h1>%s%s</div>'
-        '<div class="facts mono">%s</div>'
+        '<div class="facts mono">%s</div>%s'
         '<div style="display:flex;gap:8px;align-items:flex-start">'
         '<span class="mono muted" style="flex:none;font-size:11px;padding-top:2px">prompt</span>'
         '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
         '<span style="white-space:pre-wrap">%s</span>%s</div></div></header>'
         % (kind_badge(r), e(title), mono(e(meta), "muted") .replace('class="mono muted"', 'class="mono muted" style="font-size:12px"'),
-           flag_html, facts, e(s["first_prompt"]), ticket_html))
+           flag_html, facts, stopped_by(r), e(s["first_prompt"]), ticket_html))
+
+
+def dot(source):
+    return '<span class="dot %s" title="%s"></span>' % (source, SOURCE_TITLE[source])
+
+
+SOURCE_TITLE = {"model": "the model asked", "harness": "the harness asked or blocked", "you": "you interjected"}
+
+
+def _modes(perm):
+    return " → ".join(perm.get("modes") or []) or "not recorded"
+
+
+def stopped_by(r):
+    """Who interrupted the run: the model (questions), the harness (permissions), you (interjections)."""
+    q, perm = r["questions"], r.get("permissions") or {}
+    if perm.get("recorded"):
+        harness = "harness asked %d · blocked %d" % (perm["asked"], perm["blocked"])
+        if perm["calls"] > perm["recorded"]:
+            harness += " · %s not recorded" % _plural(perm["calls"] - perm["recorded"], "call")
+    else:
+        harness = "harness not recorded"
+    return ('<div class="stops"><span class="mono muted">stopped by</span>'
+            '<span>%s model asked %d</span><span>%s %s</span><span>%s you interjected %d</span>'
+            '<span class="mono muted">permission mode: %s</span></div>'
+            % (dot("model"), q["agent_questions"], dot("harness"), e(harness), dot("you"),
+               q["interjections"], e(_modes(perm))))
 
 
 # ---------- cards ----------
@@ -238,9 +265,10 @@ def questions(r, pairs, labels):
         if dc and lab.get("evidence"):
             body += '<div class="faint">evidence: “%s”</div>' % e(lab["evidence"])
         items.append(
-            '<details class="q%s"><summary>%s<span style="flex:1;min-width:0">%s</span>%s</summary>'
+            '<details class="q%s"><summary>%s%s<span style="flex:1;min-width:0">%s</span>%s</summary>'
             '<div class="body">%s</div></details>'
-            % (" dc" if dc else "", mono(clock(r, p["ts"]), "muted").replace(
+            % (" dc" if dc else "", dot(p.get("source") or ("model" if p["kind"] == "agent_question" else "you")),
+               mono(clock(r, p["ts"]), "muted").replace(
                 'class="mono muted"', 'class="mono muted" style="flex:none;font-size:11px"'),
                head, ('<span class="qtype">%s</span>' % e(qt) if qt else "")
                + ('<span class="badge">Direction change</span>' if dc else ""), body))
@@ -268,10 +296,11 @@ def subagents(r):
     rows = []
     for x in subs:
         rows.append(
-            '<tr class="nw"><td class="mono muted">%s</td><th scope="row"><span class="mono">%s</span> %s</th>'
+            '<tr class="nw"><td class="mono muted">%s</td><th scope="row">%s <span class="mono">%s</span>%s %s</th>'
             '<td class="mono muted">%s</td><td class="mono num">%s</td><td class="mono num">%d</td>'
             '<td class="mono num">%s / %s</td><td class="mono num">%s</td></tr>'
-            % (clock(r, x.get("start")), e(x.get("type") or "subagent"),
+            % (clock(r, x.get("start")), dot("model"), e(x.get("type") or "subagent"),
+               ' <span class="qtype">%s</span>' % e(x["defined"]) if x.get("defined") else "",
                e(x.get("description") or ""), e(x.get("model") or "?"),
                fmt_duration(x["duration"]) if x.get("duration") is not None else "—", x.get("tool_calls", 0),
                fmt_tokens(x.get("tokens_in")), fmt_tokens(x.get("tokens_out")),
@@ -290,9 +319,51 @@ def subagents(r):
             '<tbody>%s</tbody></table></div></section>' % (e(summary), " ≈" if approx else "", "".join(rows)))
 
 
+DECISION = {"approved": "you approved", "denied": "you denied", "blocked": "harness blocked"}
+
+
+def permissions(r):
+    perm = r.get("permissions")
+    if not perm or not perm.get("rows"):
+        return ""
+    nr = any(x["not_recorded"] for x in perm["rows"])
+    cell = lambda n, strong=False: '<td class="mono num%s">%s</td>' % (" strong" if strong and n else "", n or "·")
+    rows, details = [], []
+    for x in perm["rows"]:
+        auto_by = ", ".join("%s %d" % (k, v) for k, v in sorted(x["auto_by"].items(), key=lambda kv: -kv[1]))
+        rows.append('<tr class="nw"><th scope="row">%s</th>%s<td class="mono num" title="%s">%s</td>%s%s%s%s</tr>'
+                    % (e(x["label"]), cell(x["calls"]), e(auto_by), x["auto"] or "·",
+                       cell(x["approved"], True), cell(x["denied"], True), cell(x["blocked"], True),
+                       cell(x["not_recorded"]) if nr else ""))
+        for d in x["details"]:
+            details.append((d["ts"] or 0, '<div class="perm"><span class="mono muted">%s</span>'
+                            '<span class="pd %s">%s</span><span class="mono">%s</span>%s</div>'
+                            % (clock(r, d["ts"]), d["decision"], DECISION[d["decision"]], e(d["call"]),
+                               ''.join(' <span class="faint">%s</span>' % e(t) for t in
+                                       (("subagent " + d["subagent"]) if d.get("subagent") else None, d.get("why")) if t))))
+    det = ""
+    if details:
+        det = ('<details class="q"><summary><span>%s you answered or the harness blocked</span></summary>'
+               '<div class="body" style="padding-left:8px;white-space:normal">%s</div></details>'
+               % (_plural(len(details), "call"), "".join(h for _, h in sorted(details, key=lambda d: d[0]))))
+    summary = "%s · permission mode: %s" % (_plural(perm["calls"], "tool call"), _modes(perm))
+    if not perm.get("recorded"):
+        summary += " · decisions not recorded in this log"
+    return ('<section style="display:flex;flex-direction:column;gap:6px"><div class="row"><h2>%s Permissions</h2>'
+            '<span class="muted" style="font-size:12px">%s</span></div><div style="overflow-x:auto">'
+            '<table class="t"><thead><tr><th scope="col">Tools</th><th scope="col" class="num">Calls</th>'
+            '<th scope="col" class="num" title="allowed by a rule, the mode or the classifier">Auto</th>'
+            '<th scope="col" class="num">You ✓</th><th scope="col" class="num">You ✗</th>'
+            '<th scope="col" class="num">Blocked</th>%s</tr></thead><tbody>%s</tbody></table></div>%s'
+            '<span class="faint" style="font-size:11px">Auto depends on your settings and mode; '
+            'You ✓ / You ✗ are prompts you answered, Blocked the harness refused on its own.</span></section>'
+            % (dot("harness"), e(summary), '<th scope="col" class="num">Not recorded</th>' if nr else "",
+               "".join(rows), det))
+
+
 def left_column(r, pairs, labels):
-    return ('<div style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px">%s%s</div>'
-            % (subagents(r), questions(r, pairs, labels)))
+    return ('<div style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px">%s%s%s</div>'
+            % (subagents(r), questions(r, pairs, labels), permissions(r)))
 
 
 def files_table(r):

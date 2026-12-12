@@ -6,7 +6,8 @@ QUESTION_TYPES = ("scope", "requirements", "design", "context", "review", "go-ah
 PLAIN_YES = re.compile(
     r"^(y|yes|yep|yeah|yup|ok|okay|k|sure|go|go ahead|go for it|do it|proceed|continue|"
     r"sounds good|looks good|lgtm|perfect|great|fine|alright|right|correct|exactly|agreed|"
-    r"yes please|ok go|ok go ahead|yes go ahead|yes do it|ja|jo|passt|👍|✅)$")
+    r"yes please|ok go|ok go ahead|yes go ahead|yes do it|yes to all|yes to both|yes to everything|"
+    r"ja|jo|passt|👍|✅)$")
 
 
 def cut_at_wrapup(session):
@@ -104,8 +105,11 @@ def questions(events):
     last_agent_text, first_user_seen, pending_reply = None, False, None
 
     def add(kind, ts, agent, user, plain):
-        p = {"id": "q%d" % (len(pairs) + 1), "kind": kind, "ts": ts,
-             "agent": agent, "user": user, "agent_reply": None, "plain_yes": plain}
+        # Shown pairs are q1, q2, …; plain yes pairs y1, y2, … so q ids stay stable across versions.
+        n = sum(1 for x in pairs if x["plain_yes"] == plain) + 1
+        p = {"id": ("y%d" if plain else "q%d") % n, "kind": kind, "ts": ts,
+             "agent": agent, "user": user, "agent_reply": None, "plain_yes": plain,
+             "source": "model" if kind == "agent_question" else "you"}
         pairs.append(p)
         if plain:
             stats["plain_yes"] += 1
@@ -250,7 +254,7 @@ def edits_and_tests(events):
     import category
     edits, tests = [], 0
     for ev in events:
-        if ev["kind"] != "tool" or ev.get("denied"):
+        if ev["kind"] != "tool" or ev.get("denied") or ev.get("blocked"):
             continue
         edits += category.edited_paths(ev.get("name"), ev.get("input"))
         if is_test_command((ev.get("input") or {}).get("command")):
@@ -262,7 +266,7 @@ def test_runs(events):
     """Last run per suite: {"unit": {...}, "e2e": {...}}."""
     suites = {}
     for ev in events:
-        if ev["kind"] != "tool" or ev.get("denied"):
+        if ev["kind"] != "tool" or ev.get("denied") or ev.get("blocked"):
             continue
         cmd = (ev.get("input") or {}).get("command")
         if not is_test_command(cmd):
@@ -274,3 +278,81 @@ def test_runs(events):
                          "passed": result[0] if result else None,
                          "total": result[1] if result else None, "ts": ev["ts"]}
     return suites
+
+
+# ---------- permissions ----------
+
+TOOL_CATEGORIES = (
+    ("edits", "File edits", {"Edit", "MultiEdit", "Write", "NotebookEdit", "edit", "multiedit", "write", "patch"}),
+    ("shell", "Shell", {"Bash", "bash", "shell"}),
+    ("read", "Read & search", {"Read", "Grep", "Glob", "LS", "read", "grep", "glob", "list", "ls"}),
+    ("web", "Web", {"WebFetch", "WebSearch", "webfetch", "websearch"}),
+    ("mcp", "MCP & connectors", set()),
+    ("delegate", "Subagents & skills", {"Agent", "Task", "Skill", "task", "subagent", "skill"}),
+    ("other", "Other", set()),
+)
+
+
+def tool_category(name):
+    name = name or ""
+    if name.startswith("mcp__"):
+        return "mcp"
+    for key, _, names in TOOL_CATEGORIES:
+        if name in names:
+            return key
+    return "other"
+
+
+def _call_label(name, inp):
+    inp = inp or {}
+    for k in ("command", "file_path", "filePath", "notebook_path", "path", "url", "query", "pattern",
+              "skill", "description"):
+        if isinstance(inp.get(k), str) and inp[k].strip():
+            return _clip("%s: %s" % (name, inp[k]), 160)
+    return name or "?"
+
+
+def _decision(perm, denied):
+    """auto | approved | denied | blocked | None (not recorded), from the logged decision only."""
+    if perm:
+        user = (perm.get("source") or "").startswith("user")
+        if perm.get("decision") == "accept":
+            return "approved" if user else "auto"
+        if perm.get("decision") == "reject":
+            return "denied" if user else "blocked"
+    return "denied" if denied else None
+
+
+def permissions(session):
+    """Tool calls of the Session and its subagents per tool category, split by who allowed them.
+
+    Question dialogs are not tool calls here: they are Agent questions."""
+    calls = [(e["name"], e.get("input"), e["ts"], e.get("permission"), e.get("denied"), None)
+             for e in session["events"] if e["kind"] == "tool"]
+    for sub in session.get("subagents") or []:
+        calls += [(c["name"], c.get("input"), c.get("ts"), c.get("permission"), c.get("denied"), sub.get("name"))
+                  for c in sub.get("tools") or []]
+    rows = {key: {"key": key, "label": label, "calls": 0, "auto": 0, "approved": 0, "denied": 0, "blocked": 0,
+                  "not_recorded": 0, "auto_by": {}, "details": []} for key, label, _ in TOOL_CATEGORIES}
+    for name, inp, ts, perm, denied, sub in calls:
+        row = rows[tool_category(name)]
+        row["calls"] += 1
+        d = _decision(perm, denied)
+        if d is None:
+            row["not_recorded"] += 1
+            continue
+        row[d] += 1
+        if d == "auto":
+            why = (perm.get("reason") or perm.get("source") or "other")
+            if why == "rule" and perm.get("rule_source"):
+                why = "rule (%s)" % perm["rule_source"]
+            row["auto_by"][why] = row["auto_by"].get(why, 0) + 1
+        else:
+            row["details"].append({"ts": ts, "decision": d, "call": _call_label(name, inp), "subagent": sub,
+                                   "why": (perm or {}).get("category") or (perm or {}).get("rule_source")
+                                   or (perm or {}).get("reason")})
+    out = [r for r in rows.values() if r["calls"]]
+    total = lambda k: sum(r[k] for r in out)
+    return {"modes": session.get("permission_modes") or [], "rows": out,
+            "asked": total("approved") + total("denied"), "blocked": total("blocked"),
+            "recorded": total("calls") - total("not_recorded"), "calls": total("calls")}
