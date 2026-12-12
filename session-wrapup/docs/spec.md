@@ -63,7 +63,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 | Code changes | `git diff --numstat` / `--name-status` / hunks for `base..head`, always excluding `.session-wrapups/`. |
 | Base / head | Base = `git merge-base <default branch> <branch>`; head = the branch's last commit. `--base` / `--head` override. |
 | Ticket | `#<n>` in the first prompt. If `origin` is on github.com: `gh issue view <n> --json title,body,labels,createdAt`. If GitLab (host contains "gitlab" or glab knows it): `glab issue view <n> -F json`. Record the fetch time. CLI missing or not logged in → omit the block and add a footer note. |
-| Model specs | models.dev `api.json`, cached in `~/.cache/session-wrapup/models.json` and refreshed when older than 7 days. Fields: context window, max output, prices. Used only for an exact match of the provider *named in the log* + model id; no fallback to other providers or similar model names. |
+| Model specs | models.dev `api.json`, cached in `~/.cache/session-wrapup/models.json` and refreshed when older than 7 days. Fields: context window, max output, prices. Used only for an exact match of the provider *named in the log* + model id; no fallback to other providers or similar model names. One exception, for the context window only: Claude Code logs name no provider, so a `claude-*` model id (Anthropic's own id format) is looked up under `anthropic`, and the source says so. |
 | Project facts | At Base, via `git ls-files` / `git show`. Stack-independent (section 6). |
 
 ## 5. Session boundaries and flags
@@ -78,7 +78,8 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 ## 6. Report sections
 
 **Header**
-- Ticket `#n` + title (fallback: the branch), date + start–end time, branch, `base..head`, flags.
+- Title: Ticket `#n` + title; else the Session title (yours, else the agent's); else the first prompt (≤ 90 chars); the branch only when none exists. The same text is the page `<title>`.
+- Next to it: date + start–end time, branch, `base..head`, flags.
 - Project line, all read at Base:
   - **stack**: top languages by tracked-file share (from file extensions); framework + version from the manifests found (`package.json`, `pyproject.toml`/`requirements.txt`, `go.mod`, `Cargo.toml`, `pom.xml`/`build.gradle`, `Gemfile`, `composer.json`, `*.csproj`) matched against a short framework list; runtime version from `.nvmrc`, `.python-version`, the `go` directive, `engines`, etc.
   - **app**: tracked source files + lines of code.
@@ -96,7 +97,11 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 **Model card** (fixed set)
 - Model id + provider. The provider comes from the log (OpenCode `providerID`); Claude Code logs don't name one, so none is shown.
 - Agent version from the log; if the log has none (OpenCode v2), the installed version marked "installed now".
-- Peak context vs. window (bar; window only from an exact models.dev match, else the peak alone). Peak = max over main-session requests of input + cache read + cache write.
+- Peak context vs. window (bar), with the window's source on a line below; "above this window" when the peak exceeds it. Peak = max over main-session requests of input + cache read + cache write. The window comes from the first of:
+  1. The log: Claude Code `api-request` entries whose betas include `context-1m…` → 1M.
+  2. The agent's model config, read now: Claude Code `model` ending in `[1m]` whose name is part of the logged model id (`.claude/settings.local.json`, `.claude/settings.json`, `~/.claude/settings.json`); OpenCode `provider.<provider>.models.<model>.limit.context` (`opencode.json(c)`, `.opencode/opencode.json(c)`, `~/.config/opencode/opencode.json(c)`, comments allowed).
+  3. models.dev, exact provider + model (see Model specs).
+  Otherwise "window unknown".
 - Tokens in, out, cache read (main + subagents).
 - Cost, first that applies:
   1. The agent's own figure: Claude Code's last `cost-state` `totalCostUSD` (unless `hasUnknownModelCost`), or the sum of OpenCode's per-message `cost` when above 0.
@@ -105,7 +110,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 - Subagent cost follows the same rules per subagent; Claude Code records cost per model, not per subagent, so its subagent rows show "—".
 
 **Session card**
-- Total duration (first to last event, before any cut).
+- Total duration (first to last event, before any cut). **Unclosed**: if the last user message came more than 1h after the agent finished, the Session was left open; timing (total, waiting, working, header times) stops where that wait began. Everything after it still counts for questions, permissions, tokens and files. The header gets a flag `unclosed · left open 3h 11m` (hover: when you left and came back) and the card a row "Left open, not counted". Long waits earlier in the Session are counted as waiting time. The session list marks such durations with `+`.
 - Bar: agent working vs. **Waiting time**. Waiting time = from the end of an agent turn to the next user message, plus time spent in question dialogs. Time spent in permission prompts can't be told apart from tool runtime in either log, so it counts as working time.
 - A user message that is only a **Plain yes** without a preceding question (e.g. "continue") counts as plain yes, not as an Interjection.
 - Turns · tool calls · subagents · subagent tool calls; compactions.

@@ -1,5 +1,6 @@
 """Render <name>.json + <name>.pairs.json + <name>.labels.json -> <name>.html."""
 import os
+import re
 from html import escape
 from string import Template
 
@@ -63,9 +64,20 @@ def kind_badge(r):
             % (k["kind"], e(category.explain(k)), KIND_LABEL[k["kind"]] + (" · branch" if k["source"] == "branch" else "")))
 
 
+def session_title(r):
+    """What the Session was about: the Ticket, else the Session title (yours, else the agent's), else the first prompt."""
+    s, tk = r["session"], r.get("ticket")
+    if tk:
+        return "#%d · %s" % (tk["number"], tk["title"])
+    text = re.sub(r"\s+", " ", s.get("title") or s.get("first_prompt") or "").strip()
+    if len(text) > 90:
+        text = text[:89].rstrip() + "…"
+    return text or s.get("branch") or s["id"]
+
+
 def header(r):
     s, g, t, p, tk = r["session"], r["git"], r["session_card"]["timing"], r["project"], r["ticket"]
-    title = ("#%d · %s" % (tk["number"], tk["title"])) if tk else (s["branch"] or s["id"])
+    title = session_title(r)
     when = ""
     if t["start"]:
         same_day = local_time(t["start"], "%Y%m%d") == local_time(t["end"], "%Y%m%d")
@@ -80,6 +92,12 @@ def header(r):
     if g.get("commits_outside_session"):
         flags.append("%s outside session" % _plural(len(g["commits_outside_session"]), "commit"))
     flag_html = "".join('<span class="flag">%s</span>' % e(f) for f in flags)
+    u = t.get("unclosed")
+    if u:
+        flag_html += ('<span class="flag" title="no message for %s after the agent finished at %s; you came back at %s. '
+                      'Timing stops at %s.">unclosed · left open %s</span>'
+                      % (fmt_duration(u["wait"]), clock(r, u["left"]), local_time(u["resumed"], "%m-%d %H:%M"),
+                         clock(r, u["left"]), fmt_duration(u["wait"])))
     facts = ('<span>stack: %s</span><span>app: %s source files · %s LOC</span><span>tests before: %s</span>'
              % (e(_stack_line(p)), p["source_files"], fmt_tokens(p["loc"]), e(_tests_line(p))))
     ticket_html = ""
@@ -159,11 +177,14 @@ def model_card(r):
     tok = m["tokens"]
     win, peak = m.get("context_window"), m.get("peak_context") or 0
     if win:
-        pct = min(100, round(100 * peak / win))
+        pct = round(100 * peak / win)
+        over = ' <span class="del">above this window</span>' if peak > win else ""
         ctx = ('<div style="display:flex;flex-direction:column;gap:3px"><div style="display:flex;'
                'justify-content:space-between;font-size:12px"><span class="muted">Peak context</span>%s</div>'
-               '<div class="bar"><div style="width:%d%%;background:#2457C5;border-radius:3px"></div></div></div>'
-               % (mono("%s / %s · %d%%" % (fmt_tokens(peak), fmt_tokens(win), pct)), pct))
+               '<div class="bar"><div style="width:%d%%;background:#2457C5;border-radius:3px"></div></div>'
+               '<span class="mono faint" style="font-size:11px">window: %s%s</span></div>'
+               % (mono("%s / %s · %d%%" % (fmt_tokens(peak), fmt_tokens(win), pct)), min(100, pct),
+                  e(m.get("context_window_source") or "?"), over))
     else:
         ctx = ('<div style="display:flex;justify-content:space-between;font-size:12px"><span class="muted">'
                'Peak context</span>%s</div>' % mono("%s / ? (window unknown)" % fmt_tokens(peak)))
@@ -206,6 +227,8 @@ def session_card(r):
         rows.append('<span>Subagents · their tool calls</span>%s'
                     % mono("%d · %d" % (c["subagents"], c["subagent_tool_calls"])))
     rows.append('<span>Compactions</span>%s' % mono(c["compactions"]))
+    if t.get("unclosed"):
+        rows.append('<span class="muted">Left open, not counted</span>%s' % mono(fmt_duration(t["unclosed"]["wait"]), "muted"))
     for key, name in (("unit", "Unit"), ("e2e", "E2E")):
         x = sc["tests"].get(key)
         if x:
@@ -437,8 +460,7 @@ def footer(r, labels):
 def render(record, pairs, labels):
     with open(TEMPLATE, encoding="utf-8") as f:
         tpl = Template(f.read())
-    tk = record.get("ticket")
-    title = "Session wrap-up: " + (("#%d %s" % (tk["number"], tk["title"])) if tk else record["session"]["branch"] or "")
+    title = "Session wrap-up: " + session_title(record)
     return tpl.safe_substitute(
         title=e(title), header=header(record), agent_card=agent_card(record), model_card=model_card(record),
         session_card=session_card(record), questions=left_column(record, pairs, labels),

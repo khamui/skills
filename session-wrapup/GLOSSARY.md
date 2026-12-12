@@ -64,6 +64,10 @@ _Avoid_: Idle time, user time
 What a **Session** did, from the files it changed and the tests it ran, or set by a branch prefix: **Implement** (code changed or tests run), **Spec** (only docs changed) or **Idea** (nothing changed).
 _Avoid_: Category, type, label
 
+**Unclosed**:
+A **Session** whose last user message came more than an hour after the agent finished: it was left open. Its timing ends where that final wait began.
+_Avoid_: Abandoned, stale
+
 **Base**:
 The commit a **Run** started from; the **Wrap-up**'s code changes are measured from Base to the branch head.
 _Avoid_: Start commit, parent

@@ -24,7 +24,7 @@ import models  # noqa: E402
 import project  # noqa: E402
 import ticket  # noqa: E402
 from adapters import claude_code, opencode  # noqa: E402
-from util import cache_dir, fmt_duration, local_time, read_json, write_json  # noqa: E402
+from util import cache_dir, fmt_duration, local_time, read_json, read_jsonc, write_json  # noqa: E402
 
 SCHEMA = 1
 # Subagent types the agents ship with; a definition file of the same name in the repo or home wins.
@@ -66,6 +66,7 @@ def discover(root):
         sessions.append({"agent": "claude-code", "id": p["id"], "title": p["title"],
                          "first_prompt": p["first_prompt"] or "", "branch": branch,
                          "model": p["model"], "start": p["start"], "last": p["last"],
+                         "end": _end(p["last"], p["final_wait"]),
                          "kind": category.classify(edits, tests, _home_of(p["cwd"], [root] + trees), branch),
                          "ref": {"agent": "claude-code", "path": path}})
     try:
@@ -74,10 +75,11 @@ def discover(root):
                 continue
             title = o["title"] or ""
             branch = history.at(o["start"])
+            kind, end = _opencode_facts(o, root, branch, notes)
             sessions.append({"agent": "opencode", "id": o["id"], "title": title, "first_prompt": "",
                              "branch": branch, "model": None, "start": o["start"],
-                             "last": o["last"] or o["start"],
-                             "kind": _opencode_kind(o, root, branch, notes),
+                             "last": o["last"] or o["start"], "end": end or o["last"] or o["start"],
+                             "kind": kind,
                              "ref": {"agent": "opencode", "id": o["id"]}})
     except opencode.OpenCodeError as e:
         if "not on PATH" not in str(e):
@@ -99,23 +101,30 @@ def _home_of(cwd, roots):
     return roots[0]
 
 
-def _opencode_kind(o, root, branch, notes):
-    """Kind for an OpenCode session from its export, cached until the session changes."""
+def _end(last, final):
+    """Where a Session's timing ends: before a final wait over an hour (unclosed), else its last activity."""
+    if final and final[1] - final[0] > analyze.UNCLOSED_WAIT:
+        return final[0]
+    return last
+
+
+def _opencode_facts(o, root, branch, notes):
+    """(kind, timing end) for an OpenCode session from its export, cached until the session changes."""
     path = os.path.join(cache_dir(), "opencode", re.sub(r"[^A-Za-z0-9_-]", "_", o["id"]) + ".json")
     cached = read_json(path)
-    if not (cached and cached.get("last") == o["last"]):
+    if not (cached and cached.get("last") == o["last"] and "end" in cached):
         if any(n.startswith("opencode: kind") for n in notes):
-            return None  # an export already failed in this run; don't wait on each one
+            return None, None  # an export already failed in this run; don't wait on each one
         try:
             s = opencode.load(opencode.export(o["id"], cwd=root, timeout=30))
         except opencode.OpenCodeError as e:
             if not any(n.startswith("opencode: kind") for n in notes):
                 notes.append("opencode: kind unknown for some sessions (%s)" % e)
-            return None
+            return None, None
         edits, tests = analyze.edits_and_tests(s["events"])
-        cached = {"last": o["last"], "edits": edits, "tests": tests}
+        cached = {"last": o["last"], "edits": edits, "tests": tests, "end": analyze.timing(s["events"])["end"]}
         write_json(path, cached)
-    return category.classify(cached["edits"], cached["tests"], root, branch)
+    return category.classify(cached["edits"], cached["tests"], root, branch), cached["end"]
 
 
 def _label(s):
@@ -270,7 +279,40 @@ def _subagents(s, cat, root):
     return out
 
 
-def _model_card(s, cat, tok):
+def _short(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+
+def _context_window(s, root, cat):
+    """(tokens, source): from the log, else the agent's model config (read now), else models.dev."""
+    model, provider, home = s.get("model"), s.get("provider"), os.path.expanduser("~")
+    if not model:
+        return None, None
+    if s["agent"] == "claude-code":
+        if s.get("context_1m"):
+            return 1000000, "log: context-1m beta in the API requests"
+        for f in (os.path.join(root, ".claude", "settings.local.json"), os.path.join(root, ".claude", "settings.json"),
+                  os.path.join(home, ".claude", "settings.json")):
+            m = (read_json(f) or {}).get("model")
+            if isinstance(m, str) and m.lower().endswith("[1m]") and m[:-4].lower() in model.lower():
+                return 1000000, 'config: model "%s" in %s (read now)' % (m, _short(f))
+        provider = provider or ("anthropic" if model.startswith("claude-") else None)  # Anthropic's own model ids
+    elif provider:
+        for f in [os.path.join(root, n) for n in ("opencode.json", "opencode.jsonc")] + \
+                 [os.path.join(root, ".opencode", n) for n in ("opencode.json", "opencode.jsonc")] + \
+                 [os.path.join(home, ".config", "opencode", n) for n in ("opencode.json", "opencode.jsonc")]:
+            cfg = read_jsonc(f) or {}
+            m = (((cfg.get("provider") or {}).get(provider) or {}).get("models") or {}).get(model) or {}
+            ctx = (m.get("limit") or {}).get("context") if isinstance(m, dict) else None
+            if isinstance(ctx, int) and ctx > 0:
+                return ctx, "config: provider.%s.models.%s.limit.context in %s (read now)" % (provider, model, _short(f))
+    spec = models.find(cat, provider, model)
+    ctx = ((spec or {}).get("limit") or {}).get("context")
+    return (ctx, "models.dev %s/%s" % (provider, model)) if ctx else (None, None)
+
+
+def _model_card(s, cat, tok, root):
     spec = models.find(cat, s.get("provider") or "", s.get("model"))
     main = [e for e in s["events"] if e["kind"] == "request"]
     reqs = main + [r for sub in s.get("subagents") or [] for r in sub.get("requests", [])]
@@ -280,10 +322,11 @@ def _model_card(s, cat, tok):
     else:
         cost, source = _cost(reqs, s, cat)
     provider = s.get("provider")  # from the session log only
+    window, window_source = _context_window(s, root, cat)
     return {"id": s.get("model"), "name": (spec or {}).get("name"), "provider": provider,
             "provider_name": models.provider_name(cat, provider) if provider else None,
             "priced_by": "models.dev %s/%s" % (provider, s.get("model")) if spec else None,
-            "context_window": ((spec or {}).get("limit") or {}).get("context"),
+            "context_window": window, "context_window_source": window_source,
             "max_output": ((spec or {}).get("limit") or {}).get("output"),
             "peak_context": tok["peak_context"], "tokens": tok, "cost": cost, "cost_source": source}
 
@@ -392,7 +435,7 @@ def collect(args):
                        "version_source": s.get("agent_version_source", "log"), "chips": card["chips"],
                        "features_checked_for": card["checked_version"],
                        "instructions": _instructions(s["agent"], root, base)},
-        "model_card": _model_card(s, cat, tok),
+        "model_card": _model_card(s, cat, tok, root),
         "session_card": {"timing": t, "counts": analyze.counts(s), "tests": analyze.test_runs(s["events"])},
         "subagents": _subagents(s, cat, root),
         "permissions": analyze.permissions(s),
@@ -429,13 +472,16 @@ def cmd_list(args):
     if not shown:
         print("No sessions found for %s%s" % (root, " matching %r" % args.text if args.text else ""))
     else:
-        print("#    kind   last active  dur      agent · model                  branch                   title"
+        print("#    kind   last active  dur       agent · model                  branch                   title"
               "                                       id")
         for i, x in shown:
             agent = "%s · %s" % ("claude" if x["agent"] == "claude-code" else x["agent"],
                                  re.sub(r"^claude-", "", x["model"] or "?"))
             last = local_time(x["last"], "%m-%d %H:%M") if x["last"] else "?"
-            dur = fmt_duration(x["last"] - x["start"]) if x["last"] and x["start"] else "?"
+            end = x.get("end") or x["last"]
+            dur = fmt_duration(end - x["start"]) if end and x["start"] else "?"
+            if end and x["last"] and end < x["last"]:
+                dur += "+"
             title = re.sub(r"\s+", " ", _label(x))
             title = title if len(title) <= 42 else title[:41] + "…"
             mark = "★" if x["current_branch"] else " "
@@ -443,7 +489,7 @@ def cmd_list(args):
                 title += " (active now)"
             k = x.get("kind")
             kind = (category.SHORT[k["kind"]] + ("*" if k["source"] == "branch" else "")) if k else "?"
-            print("%-3d %s %-6s %-12s %-8s %-30s %-24s %-43s %s" % (
+            print("%-3d %s %-6s %-12s %-9s %-30s %-24s %-43s %s" % (
                 i, mark, kind, last, dur, agent[:30], (x["branch"] or "—")[:24], title, x["id"][:8] if x["agent"] == "claude-code" else x["id"]))
     rest = []
     if len(numbered) > len(shown):
@@ -454,6 +500,8 @@ def cmd_list(args):
         rest.append("★ = on the current branch")
     if any(x.get("kind") and x["kind"]["source"] == "branch" for _, x in shown):
         rest.append("* = kind from branch prefix")
+    if any((x.get("end") or 0) < (x["last"] or 0) for _, x in shown):
+        rest.append("+ = unclosed: left open, a final wait over 1h isn't counted")
     if rest:
         print(" · ".join(rest))
     for n in notes:

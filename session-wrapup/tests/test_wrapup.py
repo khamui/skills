@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
@@ -249,6 +250,31 @@ class FactsOnlyTest(unittest.TestCase):
         self.assertIsNone(models.find(self.CAT, None, "claude-opus-5-5"))
         self.assertEqual(models.find(self.CAT, "anthropic", "claude-opus-5-5")["provider"], "anthropic")
 
+    def test_context_window_sources(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            home, root = os.path.join(tmp, "home"), os.path.join(tmp, "repo")
+            os.makedirs(os.path.join(home, ".claude"))
+            os.makedirs(os.path.join(root, ".opencode"))
+            claude = {"agent": "claude-code", "model": "claude-sonnet-9", "provider": None}
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                self.assertEqual(wrapup._context_window(claude, root, self.CAT), (None, None))
+                self.assertEqual(wrapup._context_window(dict(claude, context_1m=True), root, self.CAT)[0], 1000000)
+                with open(os.path.join(home, ".claude", "settings.json"), "w") as f:
+                    json.dump({"model": "sonnet[1m]"}, f)
+                self.assertEqual(wrapup._context_window(claude, root, self.CAT),
+                                 (1000000, 'config: model "sonnet[1m]" in ~/.claude/settings.json (read now)'))
+                oc = {"agent": "opencode", "model": "qwen3.8-27b", "provider": "ollama"}
+                self.assertEqual(wrapup._context_window(oc, root, self.CAT), (None, None))
+                with open(os.path.join(root, ".opencode", "opencode.jsonc"), "w") as f:
+                    f.write('{\n  // local model\n  "provider": {"ollama": {"models": {"qwen3.8-27b": '
+                            '{"limit": {"context": 65536, "output": 8192},},},},},\n}\n')
+                ctx, src = wrapup._context_window(oc, root, self.CAT)
+                self.assertEqual(ctx, 65536)
+                self.assertTrue(src.startswith("config: provider.ollama.models.qwen3.8-27b.limit.context in "), src)
+        finally:
+            shutil.rmtree(tmp)
+
     def test_missing_price_component_means_unpriced(self):
         spec = models.find(self.CAT, "anthropic", "claude-opus-5-5")
         r = {"input": 1_000_000, "output": 0, "cache_read": 0, "cache_write": 0}
@@ -266,9 +292,11 @@ class FactsOnlyTest(unittest.TestCase):
                                     "modelUsage": {"claude-opus-5-5": {"costUSD": 1.25}}}) + "\n")
             s = claude_code.load(path)
             self.assertIsNone(s["provider"])
-            card = wrapup._model_card(s, self.CAT, analyze.tokens(s))
-            self.assertEqual((card["cost"], card["cost_source"], card["provider_name"], card["context_window"]),
-                             (1.25, "log", None, None))
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                card = wrapup._model_card(s, self.CAT, analyze.tokens(s), tmp)
+            self.assertEqual((card["cost"], card["cost_source"], card["provider_name"]), (1.25, "log", None))
+            self.assertEqual((card["context_window"], card["context_window_source"]),
+                             (1000000, "models.dev anthropic/claude-opus-5-5"))
         finally:
             shutil.rmtree(tmp)
 
@@ -307,6 +335,21 @@ class AnalyzeTest(unittest.TestCase):
             self.assertTrue(analyze.is_test_command(c), c)
         for c in no:
             self.assertFalse(analyze.is_test_command(c), c)
+
+    def test_unclosed_session(self):
+        h = 3600
+        ev = lambda kind, t, end=None: {"kind": kind, "ts": t, "end_ts": end}
+        base = [ev("user", 0), ev("assistant", 60), ev("tool", 100, 200), ev("assistant", 300)]
+        # back after 2h in between, more messages after: counted as waiting, as before
+        t = analyze.timing(base + [ev("user", 300 + 2 * h), ev("assistant", 400 + 2 * h), ev("user", 500 + 2 * h),
+                                   ev("assistant", 600 + 2 * h)])
+        self.assertEqual((t["unclosed"], t["waiting"]), (None, 2 * h + 100))
+        # back after 2h at the end: timing stops where the wait began
+        t = analyze.timing(base + [ev("user", 300 + 2 * h), ev("assistant", 350 + 2 * h)])
+        self.assertEqual((t["total"], t["waiting"], t["end"]), (300, 0, 300))
+        self.assertEqual(t["unclosed"], {"left": 300, "resumed": 300 + 2 * h, "wait": 2 * h})
+        self.assertEqual(wrapup._end(9999, (300, 300 + 2 * h)), 300)
+        self.assertEqual(wrapup._end(9999, (300, 300 + h - 1)), 9999)
 
     def test_plain_yes(self):
         for t in ("yes", "Yes!", "ok go ahead", "👍", "sounds good", "yes to all"):
@@ -517,6 +560,8 @@ class EndToEndTest(unittest.TestCase):
             wrapup.main(["render", name])
         html = read(os.path.join(d, name + ".html"))
         self.assertIn("1 direction change", html)
+        self.assertIn("<title>Session wrap-up: Implement #214</title>", html)  # no title, ticket not fetched
+        self.assertIn('font-weight:600">Implement #214</h1>', html)
         self.assertIn("Direction change", html)
         n_plain = sum(p["plain_yes"] for p in pairs)
         self.assertIn("by type: 1 design · %d go-ahead · %d untyped" % (n_plain, len(pairs) - 1 - n_plain), html)
