@@ -191,6 +191,13 @@ def _load_v1(b, messages):
         if mi.get("role") == "user":
             b.user(created, "\n".join(p.get("text", "") for p in parts if p.get("type") == "text"
                                       and not p.get("synthetic") and not p.get("ignored")))
+            for p in parts:
+                if p.get("type") == "file":  # an attached file: its text went into the context
+                    src = p.get("source") or {}
+                    b.events.append({"kind": "attachment", "ts": created, "source": "you",
+                                     "path": src.get("path") or p.get("filename") or p.get("url"),
+                                     "text": ((src.get("text") or {}).get("value") or "")
+                                     if isinstance(src.get("text"), dict) else ""})
             if any(p.get("type") == "compaction" for p in parts):
                 b.events.append({"kind": "compaction", "ts": created})
             continue
@@ -279,6 +286,7 @@ def load(data, source=None, child_loader=None):
     s["events"] = events
     s["subagents"] = []
     s["permission_modes"] = []  # not read from the export; unknown whether OpenCode records them
+    s["recorded_permission"] = info.get("permission") or info.get("permissions")
     for call in b.children:
         child = child_loader(call["id"]) if child_loader else None
         if not child:
@@ -296,7 +304,7 @@ def load(data, source=None, child_loader=None):
                         + [r for sub in cs["subagents"] for r in sub["requests"]],
             "tool_calls": sum(1 for e in cs["events"] if e["kind"] in ("tool", "question")),
             "tools": [{"name": e["name"], "input": e["input"], "ts": e["ts"], "permission": None,
-                       "denied": e["denied"]} for e in cs["events"] if e["kind"] == "tool"],
+                       "denied": e["denied"], "output": e["output"]} for e in cs["events"] if e["kind"] == "tool"],
         })
     s["subagents"].sort(key=lambda x: x["start"] or 0)
     first = next((ev for ev in events if ev["kind"] == "user"), None)

@@ -38,6 +38,8 @@ def timing(events):
     waiting, last = 0.0, None
     seen_user = False
     for ev in events:
+        if ev["kind"] in ("attachment", "user_shell"):  # arrive with your turn; not agent activity
+            continue
         if ev["kind"] == "user":
             if seen_user and last is not None and ev["ts"] > last:
                 waiting += ev["ts"] - last

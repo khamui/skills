@@ -58,9 +58,12 @@ def read_jsonc(path):
     """JSON with // and /* */ comments and trailing commas (OpenCode config), or None."""
     try:
         with open(path, encoding="utf-8") as f:
-            text = f.read()
+            return parse_jsonc(f.read())
     except OSError:
         return None
+
+
+def parse_jsonc(text):
     text = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or "", text, flags=re.S)
     text = re.sub(r",(\s*[}\]])", r"\1", text)
     try:

@@ -7,8 +7,9 @@ Visual target: [reference.html](reference.html). Match its layout and density.
 ## 1. Principles
 
 - **Facts only.** Show what a log, git or a public list states. Nothing is inferred or guessed: when a value isn't recorded, show "—" or leave it out.
-- **Facts first.** Everything except two labels (**Question type**, **Direction change**) comes from git, the session log, local files and models.dev. No scores, verdicts or prose.
+- **Facts first.** Everything except three labels (**Question type**, **Direction change**, and the **Kind** of a Session that changed nothing) comes from git, the session log, local files and models.dev. No scores, verdicts or prose.
 - **Minimal tokens.** Scripts do all extraction and rendering. The model only labels **Question pairs**. The model never writes HTML.
+- **No secret leaves the scripts.** Every string written (JSON, HTML, the labelling input, `list` output) is redacted: known secret formats and every value seen in a secret file become `‹redacted: …›`. Security findings name rules and places, never values.
 - **Run in a new session.** The user starts a fresh session in the repo and runs `/session-wrapup`. The recorded **Session** is never modified.
 - **One Wrap-up per Session.** No side-by-side view. The user opens two Wrap-ups.
 
@@ -18,18 +19,18 @@ Per **Run**:
 
 1. `git checkout -b T214-opencode-qwen main` (clean tree, same **Base** for every Run).
 2. Fresh session with first prompt e.g. `Implement #214`. Work, commit at the end.
-3. New session → `/session-wrapup` (shortcuts: `/session-wrapup last`, `/session-wrapup #214`, which matches the first prompt or the branch).
+3. New session → `/session-wrapup`, or `/session-wrapup <selector>` (a row number, `last`, `#214`, a session id or a title/branch fragment). With a selector the agent runs collect directly and never sees the list; if it matches several sessions or none, collect says only how many (no titles) and the agent falls back to the list.
 4. `bin/wrapup list [text]` prints this repo's Sessions from both agents: number, ★ (on the current branch), last active, duration, agent · model, branch, title, short id. Order: current branch first, then last activity, newest first. 15 rows by default; the footer counts the rest (`--all`) and the hidden wrap-up sessions, and `note:` lines report an agent whose sessions couldn't be read. `text` filters on title, first prompt, branch or id.
    - **Discovery**: Claude Code logs from the project folders of the repo root, its subfolders and its git worktrees, confirmed by the `cwd` recorded in the log. OpenCode via `opencode session list --format json` metadata only; the full export happens for the chosen session alone.
    - **Title**: Claude Code `custom-title`, else the latest `ai-title`; OpenCode's session `title`; the first prompt only as a fallback.
    - **Branch**: Claude Code's recorded `gitBranch`; for OpenCode, the branch checked out when the session started, from the git HEAD reflog.
-   - **Kind** (`impl` / `spec` / `idea`, coloured badge in the report header, rule in its tooltip): from the files the agent changed with its edit tools inside the repo, and the test commands it ran. Any non-doc file changed or any test run → Implement; only doc files (`.md`, `.mdx`, `.txt`, `.rst`, `.adoc`, or under `docs/`, `adr/`, `spec/`) → Spec; nothing changed and no tests → Idea. A branch prefix overrides the rule (`feat/`, `feature/`, `fix/`, `impl/` → Implement; `spec/`, `doc/`, `docs/` → Spec; `idea/` → Idea), marked `*` in the list. Files changed through shell commands aren't seen as edits. OpenCode kinds need one export per session, cached in `~/.cache/session-wrapup/opencode/` until the session changes.
+   - **Kind** (`impl` / `spec` / `idea` / `invest` / `q&a`, coloured badge in the report header, the reason in its tooltip): from the files the agent changed with its edit tools inside the repo, and the test commands it ran. Any non-doc file changed or any test run → Implement; only doc files (`.md`, `.mdx`, `.txt`, `.rst`, `.adoc`, or under `docs/`, `adr/`, `spec/`) → Spec. Nothing changed and no tests: that alone doesn't say what the session was about, so the labeller picks Idea / Investigate / Question (the label input starts with `kind?` and the first prompt; the badge says "labelled" and names the labeller). Until then the list shows `—` and the report a dashed "No changes" badge; the list reuses the kind from an existing wrap-up of the session. A branch prefix overrides everything (`feat/`, `feature/`, `fix/`, `impl/` → Implement; `spec/`, `doc/`, `docs/` → Spec; `idea/` → Idea; `investigate/`, `debug/` → Investigate), marked `*` in the list. Files changed through shell commands aren't seen as edits. OpenCode kinds need one export per session, cached in `~/.cache/session-wrapup/opencode/` until the session changes.
    - **Test command**: a command segment (split on `;`, `&&`, `||`, `|`, newlines) that starts a known runner after optional env vars, `time` or `timeout`; e.g. `npx playwright test`, `npm run test:unit`, `pytest`. Mentioning a runner (`grep playwright`) doesn't count.
    - **Hidden**: sessions whose first prompt is `/session-wrapup` (Claude Code) or whose title names the session wrap-up (OpenCode). Rows active in the last 2 minutes are marked "(active now)".
 5. The model copies the printed table into its message (command output isn't visible to the user), then asks which one: up to 3 rows as options, ★ first, a single ★ row recommended; "Other" = any row number from the table, or `all` to list every session. `/session-wrapup all` lists every session right away. Agents without a picker ask for a number.
-6. `bin/wrapup collect <id>` writes `.session-wrapups/<name>.json` and `<name>.pairs.json`.
-7. The model labels the pairs (section 7) into `<name>.labels.json`.
-8. `bin/wrapup render <name>` writes `.session-wrapups/<name>.html`.
+6. `bin/wrapup collect <selector>` writes `.session-wrapups/<name>.json`, `<name>.pairs.json` (for the report) and, when there is something to label, `<name>.label.txt` (for the model). It prints only `name:` and a `labels:` line.
+7. The model reads `<name>.label.txt` and writes its answer to `<name>.labels.txt` (section 7).
+8. `bin/wrapup render <name>` turns the answer into `<name>.labels.json` (printing `warning:` lines for unknown ids, missing pairs or evidence that isn't a quote) and writes `.session-wrapups/<name>.html`.
 
 `<name>` = `<start date>-<agent>-<first 8 chars of the session id>-<slug>`, e.g. `2026-12-09-claude-878bf2ab-ticket-142-implement` or `2026-12-11-opencode-a1b2c3d4-refactor-order-services` (OpenCode's `ses_` prefix dropped): one name per Session, never shared with another. The slug has at most 3 words: `ticket-<n>-<kind>` when the first prompt references a Ticket, else the first meaningful words of the Session title (custom title, else the agent's title, else the first prompt; filler words like "and", "the" left out). Re-running for the same Session replaces its earlier wrap-up completely, labels included, whatever name it had.
 
@@ -118,14 +119,15 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 - Test results: shell tool calls whose command matches a known runner. Pass/total parsed for Vitest, Jest, Karma/Jasmine, Playwright, pytest; other runners show the exit code only. Suite = E2E if the runner is Playwright/Cypress or the command contains `e2e`, else unit. The last run per suite wins.
 
 **Questions**
-- Summary: `N agent questions · M plain yes · U your interjections · K shown · D direction changes`.
+- Headline (the numbers to compare between Runs): three tiles, **agent questions** (with "M plain yes, counted not shown"), **your interjections** (with "K pairs shown below") and **direction changes** (red edge, "of N pairs"; "—" until labelled).
+- **By type**: one horizontal bar per Question type, split into model asked (blue `#2457C5`) and you interjected (aqua `#00A888`), with the total and, when both occur, the split as numbers; plain-yes pairs included, pairs without a valid type as a grey "untyped" row. Hover shows each part. The two colours pass the dataviz palette checks (CVD and normal-vision separation, contrast) on white.
 - **Agent question**: an agent message ending in a question that the user then answers, an AskUserQuestion answer (picked label + notes), or a plan approval (Claude Code `ExitPlanMode`: approving is a plain yes, a rejection shows the user's feedback).
 - **Interjection**: any later user message that doesn't answer an Agent question, or a permission denial with a typed reason. Other permission decisions are in the Permissions section.
 - **Plain yes**: a short pure affirmation (yes / ok / go ahead / sure / yes to all / 👍, ≤ 5 words, no further instruction). Counted, not shown.
-- Each pair has a **source** dot: blue = the model asked (Agent question), black = you interjected.
+- Each pair has a **source** dot: blue = the model asked (Agent question), aqua = you interjected.
 - Every other pair is a `<details>`. The summary shows the time + the agent quote (or "You said: …"). The expanded view shows the user's answer (for Interjections: the agent's reply in between too).
 - Direction changes get a red left border + badge.
-- Each shown pair carries a grey **Question type** badge. Below the summary: `by type: 2 scope · 3 design · 4 go-ahead`, counting all pairs including plain yes; pairs without a valid type count as `untyped`.
+- Each shown pair carries a grey **Question type** badge.
 
 **Subagents** (above Questions, omitted when none ran)
 - Summary: `N subagents · M tool calls · total duration · cost`.
@@ -145,6 +147,20 @@ Subagent rows carry a blue dot (the model spawned them) and, when known, where t
 
 Times in the header, Questions and Subagents show the date too (`MM-DD HH:MM`) when the Session spans more than one day.
 
+**Security** (full width, below the cards)
+- Four tiles, one per **Security stage**, counting certain findings; "+N possible" for heuristic ones. Red edge when exposed / sent / written > 0, amber for surface.
+- Certain findings listed: time (or "diff"), stage, who (model / you / harness dot), rule label, where (tool + path or shortened command, or `file:line`), ×count, subagent, "seen HH:MM" for a value sent or written after it was seen. Possible findings in a collapsed list.
+- What is scanned: every tool call of the Session and its subagents (inputs and outputs; denied and blocked calls skipped), your prompts, your `!` commands, files you attached or that the harness showed after they changed, and the unclipped diff of the range.
+  - **exposed**: a reading command (`cat`, `grep`, `sed`, …) or Read on an existing secret file (`.env*` except examples, keys, `.npmrc`, `.netrc`, cloud credentials, kubeconfig, `*.tfvars`, …); a secret command (`env`, `gh auth token`, `security find-*-password`, `kubectl get secret`, …); a known token format (AWS, GitHub, GitLab, Slack, Stripe, Anthropic, OpenAI, Google, npm, PyPI, JWT, private keys) in a prompt, an output or what the model typed. Heuristics (secret-like assignments, password in URL, auth headers, tokens in URLs) only count in outputs and prompts, never in web pages. A known format that looks like a fixture (`test`, `example`, …) is possible.
+  - **sent**: an outbound call (web tools, MCP, `curl`/`wget`/`ssh`/`git push`/`gh api`/publish…) whose input holds a secret seen earlier (a known format, or any value of a secret file), a known format, or a `$…TOKEN`/`$…KEY`-style variable (possible).
+  - **written**: a file write or edit, or an added line in the diff, holding a known format or a value seen earlier.
+  - **surface**: risky commands (download piped to a shell, TLS verification off, `--no-verify`, world-writable, git credential or remote changes, force-adding ignored files); CI files changed, and per added line: printing or dumping secrets, `pull_request_target`, shell tracing, debug logging, wider token permissions, unpinned third-party actions, use of CI secrets; install scripts, registry configs, secrets in Dockerfile `ARG`/`ENV`; agent config edited or committed (`.claude/settings*.json`, `.mcp.json`, `opencode.json`, hooks, plugins); code logging secrets or the environment, TLS checks off; `.gitignore` no longer ignoring a secret file.
+- For a secret file read or secret command: the rule that governs the call and how the call was allowed (auto + reason, you approved). For Claude Code a Bash call with no Bash rule, but a deny rule for the file under Read, says the deny covers the Read tool only.
+- **Policy at session time** (collapsed): each settings file with its scope and state (`at Base commit` when tracked, `unchanged since session start` by mtime, `changed after session start · current shown`, `recorded in the session`); default mode, sandbox, extra directories, hooks (event + matcher only), MCP servers and plugins (names only); broad allows and every deny / ask rule; all allow rules in a nested list.
+  - Claude Code: managed settings, `.claude/settings.local.json`, `.claude/settings.json`, `~/.claude/settings.json`, `.mcp.json`, MCP names in `~/.claude.json`. Rules match like Claude Code: deny, then ask, then allow; Read rules cover Grep/Glob, Edit rules cover Write.
+  - OpenCode: built-in defaults (from its docs), `~/.config/opencode/opencode.json(c)`, project `opencode.json(c)` from the repo root down to the Session's folder, then `.opencode/opencode.json(c)`, then managed config. Both schemas: `permissions` rule arrays and the older `permission` maps and `tools` booleans; agent rules only for agents used in the Session. Last match wins; no match asks. A rule set stored in the export is used when present.
+  - Not visible: command-line flags, session-only approvals, environment overrides, macOS managed plists.
+
 **Files**: path, status (A/M/D/R), +, −; footer with totals and counts per status.
 
 **Diffs**
@@ -154,16 +170,30 @@ Times in the header, Questions and Subagents show the date too (`MM-DD HH:MM`) w
 
 **Footer**: git range, log path or session id, labeller (agent · model), notes (e.g. ticket fetch failed).
 
-## 7. The only model step: labelling pairs
+## 7. The only model step: labelling
 
-`<name>.pairs.json` holds all pairs; plain-yes ones carry `"plain_yes": true` (typed, never shown, never a direction change). Shown pairs have ids `q1, q2, …`, plain-yes pairs `y1, y2, …`. The model running the skill reads that file (not its memory) and writes `<name>.labels.json`:
+The model sees as little as possible, and in as few tokens as possible: never the session logs, diffs, commands or generated JSON, only a compact text file.
 
-```json
-{"labeller": {"agent": "claude-code", "model": "claude-opus-5-5"},
- "labels": [{"id": "q3", "type": "design", "direction_change": true, "evidence": "Leave the unit tests and Karma as they are."}]}
+`<name>.label.txt`, one line per pair, agent replies and timestamps left out, texts clipped (agent ≈250, user ≈300 characters):
+
+```
+kind? first prompt: "in production the fact check does not work…"   (only when the Session changed nothing)
+q1 · agent: "Karma is deprecated. I'll remove it…" · you: "No. Leave the unit tests and Karma as they are."
+q2 · you: "Why did you skip the CI job?"
+y1 · agent: "Shall I commit?" · you: "yes"
 ```
 
-Definition: *a direction change is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach and answers to open questions are not direction changes.* Types: `scope` (what to include, leave out or do first), `requirements` (how the result should behave), `design` (how to build it), `context` (facts the agent lacks), `review` (checking a result), `go-ahead` (permission to continue or act); one per pair, for agent questions and interjections alike. Evidence must be a verbatim quote from the user's message. Labels belong to one collect run; re-collecting deletes them and the pairs are labelled again.
+Shown pairs have ids `q1, q2, …`; plain-yes pairs `y1, y2, …` (typed, never shown, never a direction change). The answer, `<name>.labels.txt`:
+
+```
+labeller claude-code claude-opus-5-5
+kind investigate
+q1 design ! Leave the unit tests and Karma as they are.
+q2 review
+y1 go-ahead
+```
+
+Definition: *a direction change is when the agent stated or acted on approach X, and the user's reply rejects or replaces it with approach Y. Clarifying details, preferences within the agent's approach and answers to open questions are not direction changes.* `!` marks one, followed by a verbatim quote from the user's text (checked by render). Types: `scope` (what to include, leave out or do first), `requirements` (how the result should behave), `design` (how to build it), `context` (facts the agent lacks), `review` (checking a result), `go-ahead` (permission to continue or act); one per pair, for agent questions and interjections alike. Kinds (only after `kind?`): `idea`, `investigate`, `question`. Render turns the answer into `<name>.labels.json`. Labels belong to one collect run; re-collecting deletes them and the pairs are labelled again.
 
 ## 8. Design rules
 
@@ -176,5 +206,6 @@ Definition: *a direction change is when the agent stated or acted on approach X,
 
 - `/session-wrapup` in a fresh session lists the repo's Sessions and produces the HTML for the chosen one.
 - Every number traces to git or the log and appears in `<name>.json`.
+- No secret value appears in any file the wrap-up writes or in anything the model reads.
 - The model only labels pairs; a whole wrap-up costs a few thousand tokens.
 - Works for a Claude Code Session and an OpenCode Session of the same Ticket.

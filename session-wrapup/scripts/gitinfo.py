@@ -195,3 +195,29 @@ def commits(root, base, head):
 def uncommitted(root):
     out = try_run(["git", "status", "--porcelain", "--", ".", EXCLUDE], cwd=root) or ""
     return len([l for l in out.splitlines() if l.strip()])
+
+
+def added_lines(root, base, head):
+    """[{path, added: [(new line no, text)], removed: [text]}] over the whole range, unclipped (for scanning)."""
+    out = try_run(["git", "diff", "--no-color", "--no-ext-diff", "-U0", base, head, "--", ".", EXCLUDE],
+                  cwd=root, timeout=300) or ""
+    files, cur, no = [], None, 0
+    for line in out.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:]
+            cur = None if path == "/dev/null" else {"path": path[2:] if path.startswith("b/") else path,
+                                                    "added": [], "removed": []}
+            if cur:
+                files.append(cur)
+        elif line.startswith("--- ") or line.startswith("diff --git"):
+            if line.startswith("diff --git"):
+                cur = None
+        elif line.startswith("@@"):
+            m = re.match(r"@@ -\S+ \+(\d+)", line)
+            no = int(m.group(1)) if m else 0
+        elif cur is not None and line.startswith("+"):
+            cur["added"].append((no, line[1:]))
+            no += 1
+        elif cur is not None and line.startswith("-"):
+            cur["removed"].append(line[1:])
+    return files

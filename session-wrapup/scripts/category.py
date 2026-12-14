@@ -1,22 +1,24 @@
-"""Session kind: Implement / Spec / Idea, from what the session did (or the branch prefix).
+"""Session kind, from what the session did (or the branch prefix).
 
 Rule, over files the agent changed with its edit tools inside the repo:
   implement  at least one non-doc file changed, or a test command ran
   spec       only doc files changed
-  idea       no file changed and no tests ran
+  (none)     no file changed and no tests ran: the labelling model picks idea / investigate / question
 A branch prefix overrides the rule: feat/ feature/ fix/ impl/ -> implement, spec/ doc/ docs/ -> spec,
-idea/ -> idea. Changes made through shell commands are not visible as edits.
+idea/ -> idea, investigate/ debug/ -> investigate. Changes made through shell commands are not visible as edits.
 """
 import os
 import re
 
-KINDS = ("implement", "spec", "idea")
-SHORT = {"implement": "impl", "spec": "spec", "idea": "idea"}
+KINDS = ("implement", "spec", "idea", "investigate", "question")
+LABELLED = ("idea", "investigate", "question")  # kinds of sessions that changed nothing; judged by the labeller
+SHORT = {"implement": "impl", "spec": "spec", "idea": "idea", "investigate": "invest", "question": "q&a"}
 EDIT_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit", "edit", "write", "patch"}
 DOC = re.compile(r"\.(md|mdx|markdown|txt|rst|adoc)$|(^|/)(docs?|adr|adrs|specs?)/", re.I)
 BRANCH = [(re.compile(r"^(feat|feature|fix|impl)/"), "implement"),
           (re.compile(r"^(spec|docs?)/"), "spec"),
-          (re.compile(r"^idea/"), "idea")]
+          (re.compile(r"^idea/"), "idea"),
+          (re.compile(r"^(investigate|debug)/"), "investigate")]
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
 
 
@@ -60,8 +62,19 @@ def classify(edits, test_runs, root, branch=None):
     elif docs:
         kind = "spec"
     else:
-        kind = "idea"
+        kind = None  # nothing changed: what it was about is a judgement, see LABELLED
     return dict(facts, kind=kind, source="rule")
+
+
+def with_label(c, labels):
+    """The kind with the labeller's choice filled in for a session that changed nothing."""
+    if not c or c.get("kind") or not labels:
+        return c
+    k = labels.get("kind")
+    if k not in LABELLED:
+        return c
+    lb = labels.get("labeller") or {}
+    return dict(c, kind=k, source="label", labeller="%s · %s" % (lb.get("agent", "?"), lb.get("model", "?")))
 
 
 def explain(c):
@@ -69,6 +82,8 @@ def explain(c):
         return "kind unknown"
     if c["source"] == "branch":
         return "branch prefix %s" % c["prefix"]
+    if c["source"] == "label":
+        return "no files edited, no tests; labelled by %s" % c["labeller"]
     parts = []
     if c["code_files"]:
         parts.append("%d code file%s" % (c["code_files"], "" if c["code_files"] == 1 else "s"))

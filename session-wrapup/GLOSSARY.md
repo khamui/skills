@@ -61,8 +61,20 @@ Time in a **Session** during which the agent is blocked on the user: between the
 _Avoid_: Idle time, user time
 
 **Kind**:
-What a **Session** did, from the files it changed and the tests it ran, or set by a branch prefix: **Implement** (code changed or tests run), **Spec** (only docs changed) or **Idea** (nothing changed).
+What a **Session** did, or set by a branch prefix. From the files it changed and the tests it ran: **Implement** (code changed or tests run) or **Spec** (only docs changed). A Session that changed nothing is judged by the labeller: **Idea** (a new direction), **Investigate** (finding out why something fails) or **Question** (explaining or looking something up).
 _Avoid_: Category, type, label
+
+**Security finding**:
+A place in a **Session** where a secret was handled or could leak, named by rule and location, never by value. Certain when it matches a known secret format, a secret file or a secret command; possible when it comes from a heuristic.
+_Avoid_: Leak, alert, issue
+
+**Security stage**:
+How far a **Security finding** got: **Exposed** (the secret entered the model's context), **Sent** (it went into an outbound call), **Written** (into a file or a commit) or **Surface** (a change that can expose secrets when it runs, such as CI, build or agent config).
+_Avoid_: Severity, level
+
+**Policy**:
+The agent's permission rules, mode, sandbox, hooks and MCP servers as they stood when the **Session** ran, rebuilt from its settings files.
+_Avoid_: Permissions (those are the decisions on single calls), settings
 
 **Base**:
 The commit a **Run** started from; the **Wrap-up**'s code changes are measured from Base to the last commit made in the **Session**.

@@ -43,6 +43,10 @@ ln -s ~/src/skills/session-wrapup ~/.claude/skills/session-wrapup
 
 Update with `git -C ~/src/skills pull`.
 
+### What the agent sees
+
+`/session-wrapup` runs scripts; the agent only starts them and labels the question/answer pairs of the chosen session. To keep the rest of your sessions out of the conversation, pick the session yourself: run `~/.claude/skills/session-wrapup/bin/wrapup list` in your own terminal (not via the agent), then type `/session-wrapup <row number>` in a new session. The agent then sees only the clipped pairs it labels. `.session-wrapups/` in your project holds excerpts of prompts, commands and diffs; add it to that project's `.gitignore` if it shouldn't be committed. Secrets are redacted before anything is written or shown to the agent: known token formats, and every value of a secret file (such as `.env`) the session read. The wrap-up's Security section lists where secrets were exposed, sent or written, plus changes that could leak them later. It names rules and places, never values.
+
 ## License
 
 MIT

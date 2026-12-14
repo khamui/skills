@@ -5,8 +5,9 @@ from html import escape
 from string import Template
 
 import category
+import labels as labelling
 from analyze import QUESTION_TYPES
-from util import fmt_duration, fmt_tokens, local_time, read_json
+from util import fmt_duration, fmt_tokens, local_time, read_json, write_json
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "template.html")
 OPEN_DIFFS = 2
@@ -53,15 +54,17 @@ def _tests_line(p):
     return s
 
 
-KIND_LABEL = {"implement": "Implement", "spec": "Spec / docs", "idea": "Idea"}
+KIND_LABEL = {"implement": "Implement", "spec": "Spec / docs", "idea": "Idea", "investigate": "Investigate",
+              "question": "Question", None: "No changes"}
 
 
-def kind_badge(r):
-    k = r.get("kind")
+def kind_badge(r, labels=None):
+    k = category.with_label(r.get("kind"), labels)
     if not k:
         return ""
+    how = {"branch": " · branch", "label": " · labelled"}.get(k["source"], "")
     return ('<span class="kind %s" title="%s">%s</span>'
-            % (k["kind"], e(category.explain(k)), KIND_LABEL[k["kind"]] + (" · branch" if k["source"] == "branch" else "")))
+            % (k["kind"] or "none", e(category.explain(k)), KIND_LABEL.get(k["kind"], k["kind"]) + how))
 
 
 def session_title(r):
@@ -75,7 +78,7 @@ def session_title(r):
     return text or s.get("branch") or s["id"]
 
 
-def header(r):
+def header(r, labels=None):
     s, g, t, p, tk = r["session"], r["git"], r["session_card"]["timing"], r["project"], r["ticket"]
     title = session_title(r)
     when = ""
@@ -112,7 +115,7 @@ def header(r):
         '<span class="mono muted" style="flex:none;font-size:11px;padding-top:2px">prompt</span>'
         '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
         '<span style="white-space:pre-wrap">%s</span>%s</div></div></header>'
-        % (kind_badge(r), e(title), mono(e(meta), "muted") .replace('class="mono muted"', 'class="mono muted" style="font-size:12px"'),
+        % (kind_badge(r, labels), e(title), mono(e(meta), "muted") .replace('class="mono muted"', 'class="mono muted" style="font-size:12px"'),
            flag_html, facts, stopped_by(r), e(s["first_prompt"]), ticket_html))
 
 
@@ -257,19 +260,15 @@ def questions(r, pairs, labels):
     by_id = {l.get("id"): l for l in (labels or {}).get("labels", [])}
     dcs = sum(1 for p in pairs if by_id.get(p["id"], {}).get("direction_change"))
     labelled = bool(labels)
-    summary = ('%d agent questions · <b style="font-weight:600;color:#16181D">%d plain yes</b> · %d your '
-               'interjections · %d shown · %s'
-               % (st["agent_questions"], st["plain_yes"], st["interjections"], st["shown"],
-                  '<span style="color:#B3261E;font-weight:600">%s</span>' % _plural(dcs, "direction change")
-                  if labelled else '<span class="faint">not labelled</span>'))
-    types = [by_id.get(p["id"], {}).get("type") for p in pairs]
-    if labelled:
-        n = {t: types.count(t) for t in QUESTION_TYPES}
-        line = " · ".join("%d %s" % (n[t], t) for t in QUESTION_TYPES if n[t])
-        untyped = sum(1 for t in types if t not in QUESTION_TYPES)
-        if untyped:
-            line += (" · " if line else "") + "%d untyped" % untyped
-        summary += '<br><span title="incl. plain yes">by type: %s</span>' % e(line or "none")
+    tiles = ('<div class="qstats">'
+             '<div class="tile"><div class="v">%d</div><div class="l">%s agent questions</div>'
+             '<div class="s">%d plain yes, counted not shown</div></div>'
+             '<div class="tile"><div class="v">%d</div><div class="l">%s your interjections</div>'
+             '<div class="s">%d pairs shown below</div></div>'
+             '<div class="tile dc"><div class="v">%s</div><div class="l">direction changes</div>'
+             '<div class="s">%s</div></div></div>'
+             % (st["agent_questions"], dot("model"), st["plain_yes"], st["interjections"], dot("you"), st["shown"],
+                dcs if labelled else "—", "of %d pairs" % len(pairs) if labelled else "not labelled"))
     items = []
     for p in sorted(pairs, key=lambda p: p["ts"] or 0):
         if p.get("plain_yes"):
@@ -294,9 +293,30 @@ def questions(r, pairs, labels):
                 'class="mono muted"', 'class="mono muted" style="flex:none;font-size:11px"'),
                head, ('<span class="qtype">%s</span>' % e(qt) if qt else "")
                + ('<span class="badge">Direction change</span>' if dc else ""), body))
-    return ('<section style="display:flex;flex-direction:column;gap:6px">'
-            '<div class="row"><h2>Questions</h2><span class="muted" style="font-size:12px">%s</span></div>%s</section>'
-            % (summary, "".join(items) or '<span class="faint" style="font-size:12px">none</span>'))
+    return ('<section style="display:flex;flex-direction:column;gap:8px"><h2>Questions</h2>%s%s%s</section>'
+            % (tiles, type_bars(pairs, by_id) if labelled and pairs else "",
+               "".join(items) or '<span class="faint" style="font-size:12px">none</span>'))
+
+
+def type_bars(pairs, by_id):
+    """Question pairs per type, split into what the model asked and what you interjected (incl. plain yes)."""
+    rows = [(t, sum(1 for p in pairs if by_id.get(p["id"], {}).get("type") == t and p.get("kind") == "agent_question"),
+             sum(1 for p in pairs if by_id.get(p["id"], {}).get("type") == t and p.get("kind") != "agent_question"))
+            for t in QUESTION_TYPES]
+    untyped = sum(1 for p in pairs if by_id.get(p["id"], {}).get("type") not in QUESTION_TYPES)
+    top = max([m + y for _, m, y in rows] + [untyped, 1])
+    out = []
+    for t, m, y in rows + ([("untyped", 0, 0)] if untyped else []):
+        total = m + y if t != "untyped" else untyped
+        segs = "".join('<span class="seg %s" style="width:%.1f%%" title="%s: %d %s"></span>'
+                       % (cls, 100.0 * n / top, t, n, what)
+                       for cls, n, what in (("model", m, "the model asked"), ("you", y, "you interjected"),
+                                            ("none", untyped if t == "untyped" else 0, "without a type")) if n)
+        out.append('<div class="tb"><span class="tl">%s</span><span class="track">%s</span>'
+                   '<span class="n"><b>%d</b>%s</span></div>'
+                   % (t, segs, total, ' <span class="faint">%d · %d</span>' % (m, y) if m and y else ""))
+    return ('<div class="types"><div class="legend"><span>by type</span><span>%s model asked</span>'
+            '<span>%s you interjected</span></div>%s</div>' % (dot("model"), dot("you"), "".join(out)))
 
 
 # ---------- files and diffs ----------
@@ -383,6 +403,121 @@ def permissions(r):
                "".join(rows), det))
 
 
+STAGE_TILES = (("exposed", "exposed", "secrets that entered the model's context"),
+               ("sent", "sent", "secrets in an outbound call"),
+               ("written", "written", "secrets written to a file or committed"),
+               ("surface", "surface changes", "changes that can expose secrets when they run"))
+
+
+def _finding(r, f):
+    when = clock(r, f["ts"]) if f.get("ts") else "diff"
+    meta = []
+    if f["count"] > 1:
+        meta.append("×%d" % f["count"])
+    if f.get("subagent"):
+        meta.append("subagent " + f["subagent"])
+    if f.get("seen_ts"):
+        meta.append("seen %s" % clock(r, f["seen_ts"]))
+    pol = '<span class="pol">policy: %s</span>' % e(f["policy"]) if f.get("policy") and f["stage"] == "exposed" \
+        and f["rule"] in ("secret-file", "secret-command") else ""
+    return ('<div class="fd"><span class="mono muted" style="font-size:11px">%s</span><span class="st %s">%s</span>'
+            '<span>%s <strong>%s</strong>%s</span><span class="where mono">%s</span>%s</div>'
+            % (e(when), f["stage"], e(f["stage"]), dot(f.get("source") or "model"), e(f["label"]),
+               ' <span class="faint">%s</span>' % e(" · ".join(meta)) if meta else "", e(f["where"]), pol))
+
+
+def _rule_text(x):
+    if "rule" in x:
+        return x["rule"]
+    return "%s %s%s" % (x["action"], x["resource"], " (agent %s)" % x["agent"] if x.get("agent") else "")
+
+
+STATE = {"at Base": "at Base commit", "unchanged": "unchanged since session start",
+         "changed": "changed after session start · current shown", "recorded": "recorded in the session",
+         "default": "built in", "unreadable": "unreadable"}
+
+
+def policy_block(pol):
+    if not pol:
+        return ""
+    srcs = " ".join('<span><span class="mono">%s</span> <span class="faint">%s · %s</span></span>'
+                    % (e(s["file"]), e(s["scope"]), e(STATE.get(s["state"], s["state"]))) for s in pol["sources"])
+    rules = pol.get("rules") or []
+    guards = [x for x in rules if x["effect"] in ("deny", "ask")]
+    broad = [x for x in rules if x.get("broad")]
+    allows = [x for x in rules if x["effect"] == "allow"]
+    row = lambda x, cls=None: ('<div class="r"><span class="eff %s">%s</span><span class="mono">%s</span>'
+                               '<span class="faint">%s</span></div>'
+                               % (cls or x["effect"], "broad allow" if cls == "broad" else x["effect"],
+                                  e(_rule_text(x)), e(x["source"])))
+    facts = []
+    if pol.get("mode"):
+        facts.append("default mode <span class=\"mono\">%s</span> (%s)" % (e(pol["mode"]["value"]), e(pol["mode"]["source"])))
+    if pol.get("sandbox") is not None:
+        facts.append("sandbox %s (%s)" % ("on" if pol["sandbox"]["value"] else "off", e(pol["sandbox"]["source"])))
+    elif pol["agent"] == "claude-code":
+        facts.append("sandbox not configured")
+    if pol.get("directories"):
+        facts.append("extra directories: " + ", ".join('<span class="mono">%s</span>' % e(d["path"])
+                                                     for d in pol["directories"]))
+    if pol.get("hooks"):
+        facts.append("hooks: " + ", ".join('<span class="mono">%s %s</span>' % (e(h["event"]), e(h["matcher"]))
+                                           for h in pol["hooks"]))
+    if pol.get("mcp"):
+        facts.append("MCP: " + ", ".join('<span class="mono">%s</span>' % e(m["name"]) for m in pol["mcp"]))
+    if pol.get("plugins"):
+        facts.append("plugins: " + ", ".join('<span class="mono">%s</span>' % e(m["name"]) for m in pol["plugins"]))
+    if pol.get("policies"):
+        facts.append("hard-deny policies: %d" % len(pol["policies"]))
+    body = ('<div class="srcs">%s</div>' % srcs
+            + ('<div class="srcs">%s</div>' % " · ".join(facts) if facts else "")
+            + '<div class="rules">%s%s</div>' % ("".join(row(x, "broad") for x in broad),
+                                                 "".join(row(x) for x in guards)
+                                                 or '<span class="faint">no deny or ask rules</span>')
+            + ('<details><summary class="faint" style="font-size:11px;padding:0 8px">all %s</summary>'
+               '<div class="rules">%s</div></details>' % (_plural(len(allows), "allow rule"),
+                                                          "".join(row(x) for x in allows)) if allows else "")
+            + "".join('<span class="faint" style="font-size:11px">%s</span>' % e(n) for n in pol.get("notes") or []))
+    summary = "%s · %d deny · %d ask · %d allow%s" % (
+        "Policy at session time", sum(x["effect"] == "deny" for x in rules), sum(x["effect"] == "ask" for x in rules),
+        len(allows), " · %d broad" % len(broad) if broad else "")
+    return ('<details class="q"><summary><span>%s</span></summary><div class="body" style="padding-left:8px;'
+            'white-space:normal">%s</div></details>' % (e(summary), body))
+
+
+def security(r):
+    sec = r.get("security")
+    if not sec:
+        return ""
+    tiles = []
+    for key, label, sub_ in STAGE_TILES:
+        n, possible = sec["counts"][key], sec["possible"][key]
+        certain = n - possible
+        cls = "" if not certain else ("warn" if key == "surface" else "hit")
+        tiles.append('<div class="tile %s"><div class="v">%d</div><div class="l">%s</div><div class="s">%s%s</div></div>'
+                     % (cls, certain, e(label), e(sub_), " · +%d possible" % possible if possible else ""))
+    certain = [f for f in sec["findings"] if f["level"] == "certain"]
+    possible = [f for f in sec["findings"] if f["level"] != "certain"]
+    items = ""
+    if certain:
+        items += '<div class="fl">%s</div>' % "".join(_finding(r, f) for f in certain)
+    if possible:
+        items += ('<details class="q"><summary><span class="st possible">possible</span><span>%s from heuristics '
+                  '(secret-like assignments, example keys, secret variables): check by hand</span></summary>'
+                  '<div class="fl" style="border:none">%s</div></details>'
+                  % (_plural(len(possible), "finding"), "".join(_finding(r, f) for f in possible)))
+    if not items:
+        items = '<span class="faint" style="font-size:12px">no findings</span>'
+    sc = sec.get("scanned") or {}
+    note = ("Scanned %s, your prompts and attached files, and %s in the range. Matches known secret formats, "
+            "secret files and commands; a secret used without being printed shows only as the file or command. "
+            "No secret value is stored: matches are redacted everywhere in this wrap-up."
+            % (_plural(sc.get("tool_calls", 0), "tool call"), _plural(sc.get("diff_files", 0), "changed file")))
+    return ('<section class="sec"><div class="row"><h2>Security</h2></div><div class="sstats">%s</div>%s%s'
+            '<span class="faint" style="font-size:11px">%s</span></section>'
+            % ("".join(tiles), items, policy_block(r.get("policy")), e(note)))
+
+
 def left_column(r, pairs, labels):
     return ('<div style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px">%s%s%s</div>'
             % (subagents(r), questions(r, pairs, labels), permissions(r)))
@@ -464,8 +599,8 @@ def render(record, pairs, labels):
         tpl = Template(f.read())
     title = "Session wrap-up: " + session_title(record)
     return tpl.safe_substitute(
-        title=e(title), header=header(record), agent_card=agent_card(record), model_card=model_card(record),
-        session_card=session_card(record), questions=left_column(record, pairs, labels),
+        title=e(title), header=header(record, labels), agent_card=agent_card(record), model_card=model_card(record),
+        session_card=session_card(record), security=security(record), questions=left_column(record, pairs, labels),
         files=files_table(record), diffs=diffs(record), footer=footer(record, labels))
 
 
@@ -474,6 +609,13 @@ def render_files(out_dir, name):
     if not record:
         raise SystemExit("No %s.json in %s; run collect first." % (name, out_dir))
     pairs = read_json(os.path.join(out_dir, name + ".pairs.json"), []) or []
+    answer = os.path.join(out_dir, name + ".labels.txt")
+    if os.path.exists(answer):  # the model's compact answer -> labels.json
+        with open(answer, encoding="utf-8") as f:
+            labels, warnings = labelling.parse(f.read(), pairs)
+        write_json(os.path.join(out_dir, name + ".labels.json"), labels)
+        for w in warnings:
+            print("warning: %s" % w)
     labels = read_json(os.path.join(out_dir, name + ".labels.json"))
     html = render(record, pairs, labels)
     path = os.path.join(out_dir, name + ".html")

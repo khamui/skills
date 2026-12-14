@@ -8,6 +8,7 @@
   wrapup render <name>
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -20,7 +21,10 @@ import analyze  # noqa: E402
 import category  # noqa: E402
 import features  # noqa: E402
 import gitinfo  # noqa: E402
+import labels as labelling  # noqa: E402
+import leaks  # noqa: E402
 import models  # noqa: E402
+import policy  # noqa: E402
 import project  # noqa: E402
 import ticket  # noqa: E402
 from adapters import claude_code, opencode  # noqa: E402
@@ -82,6 +86,9 @@ def discover(root):
     except opencode.OpenCodeError as e:
         if "not on PATH" not in str(e):
             notes.append("opencode: %s" % e)
+    labelled = _labelled_kinds(os.path.join(root, gitinfo.OUT_DIR))
+    for s in sessions:
+        s["kind"] = category.with_label(s["kind"], labelled.get(s["id"]))
     current = history.current
     now = time.time()
     for s in sessions:
@@ -89,6 +96,19 @@ def discover(root):
         s["active"] = bool(s["last"] and now - s["last"] < ACTIVE_SECONDS)
     sessions.sort(key=lambda s: (not s["current_branch"], -(s["last"] or 0)))
     return sessions, hidden, notes
+
+
+def _labelled_kinds(out_dir):
+    """{session id: labels} of existing wrap-ups, so the list can show a kind the labeller already chose."""
+    out = {}
+    for f in os.listdir(out_dir) if os.path.isdir(out_dir) else []:
+        if f.endswith(".json") and not f.endswith((".pairs.json", ".labels.json")):
+            rec = read_json(os.path.join(out_dir, f)) or {}
+            sid = (rec.get("session") or {}).get("id") if isinstance(rec, dict) else None
+            labels = read_json(os.path.join(out_dir, f[:-len(".json")] + ".labels.json"))
+            if sid and isinstance(labels, dict):
+                out[sid] = labels
+    return out
 
 
 def _home_of(cwd, roots):
@@ -123,7 +143,9 @@ def _label(s):
 
 
 KIND_WORDS = {"impl": "implement", "implement": "implement", "implementation": "implement",
-              "spec": "spec", "specs": "spec", "docs": "spec", "idea": "idea", "ideas": "idea"}
+              "spec": "spec", "specs": "spec", "docs": "spec", "idea": "idea", "ideas": "idea",
+              "invest": "investigate", "investigate": "investigate", "debug": "investigate",
+              "question": "question", "questions": "question", "q&a": "question"}
 
 
 def matches(s, text):
@@ -168,13 +190,13 @@ def select(sessions, selector):
         return sessions[0]
     if selector.isdigit() and 1 <= int(selector) <= len(sessions) and len(selector) <= 3:
         return sessions[int(selector) - 1]
-    for s in sessions:
-        if s["id"].startswith(selector):
-            return s
-    for s in sessions:
-        if matches(s, selector):
-            return s
-    raise SystemExit("No session matches %r. Try `wrapup list --all`." % selector)
+    # Errors name no session: the agent reads this output, and nothing about other sessions should reach it.
+    hits = [s for s in sessions if s["id"].startswith(selector)] or [s for s in sessions if matches(s, selector)]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        raise SystemExit("%d sessions match %r; list them to choose one." % (len(hits), selector))
+    raise SystemExit("No session matches %r." % selector)
 
 
 # ---------- collect ----------
@@ -322,7 +344,7 @@ def _model_card(s, cat, tok, root):
             "peak_context": tok["peak_context"], "tokens": tok, "cost": cost, "cost_source": source}
 
 
-OUT_SUFFIXES = (".html", ".json", ".pairs.json", ".labels.json")
+OUT_SUFFIXES = (".html", ".json", ".pairs.json", ".labels.json", ".label.txt", ".labels.txt")
 
 
 SLUG_WORDS = 3
@@ -404,6 +426,7 @@ def collect(args):
             notes.append(tnote)
     if s.get("cut") and s.get("logged_cost"):
         notes.append("cost is the agent's session total and includes the part after /session-wrapup")
+    pol, sec, seen = _security(s, root, home, base, head, t["start"])
     pairs, qstats = analyze.questions(s["events"])
     edits, tests = analyze.edits_and_tests(s["events"])
     kind = category.classify(edits, tests, _home_of(s.get("cwd"), [root] + gitinfo.worktrees(root)), branch)
@@ -435,20 +458,52 @@ def collect(args):
         "subagents": _subagents(s, cat, root),
         "permissions": analyze.permissions(s),
         "questions": qstats,
+        "security": sec,
+        "policy": pol,
         "notes": notes,
     }
+    # No secret value is stored anywhere: everything written (and later read by the labeller) is redacted.
+    record, pairs = leaks.redact_tree(record, seen), leaks.redact_tree(pairs, seen)
     write_json(os.path.join(out_dir, name + ".json"), record)
     write_json(os.path.join(out_dir, name + ".pairs.json"), pairs)
-    labels = os.path.join(out_dir, name + ".labels.json")
+    # Kept short on purpose: the agent reads this output.
     print("name: %s" % name)
-    print("wrote: %s" % os.path.join(out_dir, name + ".json"))
-    print("pairs: %d -> %s" % (len(pairs), os.path.join(out_dir, name + ".pairs.json")))
-    for old in replaced:
-        print("replaced: earlier wrap-up %s of this session" % old)
-    if pairs:
-        print("labels: MISSING -> write %s" % labels)
+    needs_kind = bool(kind) and kind["kind"] is None
+    todo = labelling.input_text(pairs, record["session"]["first_prompt"] or "" if needs_kind else None)
+    if todo:
+        rel = os.path.join(gitinfo.OUT_DIR, name)
+        with open(os.path.join(out_dir, name + ".label.txt"), "w", encoding="utf-8") as f:
+            f.write(todo)
+        print("labels: MISSING -> read %s.label.txt, write %s.labels.txt" % (rel, rel))
     else:
         print("labels: none needed")
+
+
+def _security(s, root, home, base, head, start):
+    """(policy at session time, security findings) for one Session."""
+    cwd = s.get("cwd") or home or root
+    if s["agent"] == "claude-code":
+        pol = policy.claude_code(cwd, base, start)
+        extra = lambda name: False
+    else:
+        pol = policy.opencode(cwd, home or root, base, start, s.get("recorded_permission"), s.get("agents_used"))
+        extra = lambda name: name not in opencode.BUILTIN_TOOLS  # MCP tools are named <server>_<tool>
+
+    def policy_of(ev):
+        inp = ev.get("input") or {}
+        cat = analyze.tool_category(ev.get("name"))
+        target = inp.get("command") if cat == "shell" else (inp.get("file_path") or inp.get("filePath")
+                                                              or inp.get("path"))
+        rule = policy.decide(pol, ev.get("name"), target if isinstance(target, str) else None, cwd)
+        perm = ev.get("permission")
+        how = analyze._decision(perm, ev.get("denied"))
+        if how == "auto":
+            how = "auto (%s)" % (perm.get("reason") or perm.get("source") or "other")
+        return "%s · allowed: %s" % (rule, {"approved": "you approved"}.get(how, how)) if how else rule
+
+    sec, seen = leaks.scan(s, gitinfo.added_lines(root, base, head), roots=[cwd, home, root],
+                           outbound_extra=extra, policy_of=policy_of)
+    return pol, sec, seen
 
 
 # ---------- CLI ----------
@@ -461,8 +516,7 @@ def cmd_list(args):
         numbered = [(i, x) for i, x in numbered if matches(x, args.text)]
     shown = numbered if args.all or args.text else numbered[: args.n]
     if args.json:
-        import json
-        print(json.dumps([dict(x, n=i) for i, x in shown], indent=2))
+        print(json.dumps(leaks.redact_tree([dict(x, n=i) for i, x in shown]), indent=2))
         return
     if not shown:
         print("No sessions found for %s%s" % (root, " matching %r" % args.text if args.text else ""))
@@ -474,13 +528,14 @@ def cmd_list(args):
                                  re.sub(r"^claude-", "", x["model"] or "?"))
             last = local_time(x["last"], "%m-%d %H:%M") if x["last"] else "?"
             dur = fmt_duration(x["last"] - x["start"]) if x["last"] and x["start"] else "?"
-            title = re.sub(r"\s+", " ", _label(x))
+            title = re.sub(r"\s+", " ", leaks.redact(_label(x)))
             title = title if len(title) <= 42 else title[:41] + "…"
             mark = "★" if x["current_branch"] else " "
             if x["active"]:
                 title += " (active now)"
             k = x.get("kind")
-            kind = (category.SHORT[k["kind"]] + ("*" if k["source"] == "branch" else "")) if k else "?"
+            kind = ((category.SHORT[k["kind"]] if k["kind"] else "—") + ("*" if k["source"] == "branch" else "")) \
+                if k else "?"
             print("%-3d %s %-6s %-12s %-8s %-30s %-24s %-43s %s" % (
                 i, mark, kind, last, dur, agent[:30], (x["branch"] or "—")[:24], title, x["id"][:8] if x["agent"] == "claude-code" else x["id"]))
     rest = []
@@ -492,6 +547,8 @@ def cmd_list(args):
         rest.append("★ = on the current branch")
     if any(x.get("kind") and x["kind"]["source"] == "branch" for _, x in shown):
         rest.append("* = kind from branch prefix")
+    if any(x.get("kind") and x["kind"]["kind"] is None for _, x in shown):
+        rest.append("— = changed nothing; idea / invest / q&a is set when it's wrapped up")
     if rest:
         print(" · ".join(rest))
     for n in notes:

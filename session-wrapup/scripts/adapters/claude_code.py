@@ -12,7 +12,8 @@ _COMMAND = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
 _ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 _SKIP_PREFIXES = ("<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
-                  "Caveat:", "<bash-input>", "<bash-stdout>", "<bash-stderr>", "<task-notification>")
+                  "Caveat:", "<task-notification>")
+_SHELL_PREFIXES = ("<bash-input>", "<bash-stdout>", "<bash-stderr>")  # your `!` commands and their output
 # Built-in commands that only change local state; they are not prompts.
 BUILTIN_COMMANDS = {
     "clear", "compact", "model", "config", "context", "cost", "status", "resume", "login", "logout",
@@ -157,9 +158,22 @@ def _user_event(entry, ts):
         a = _ARGS.search(text)
         args = a.group(1).strip() if a else ""
         return {"kind": "user", "ts": ts, "text": (name + " " + args).strip(), "command": True}
+    if text.startswith(_SHELL_PREFIXES):
+        return {"kind": "user_shell", "ts": ts, "text": text}
     if text.startswith(_SKIP_PREFIXES):
         return None
     return {"kind": "user", "ts": ts, "text": text, "command": False}
+
+
+def _strings(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x)
 
 
 def _exit_code(text, is_error):
@@ -199,7 +213,11 @@ def _subagents(path):
                 content = (e.get("message") or {}).get("content")
                 for b in content if isinstance(content, list) else []:
                     if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
-                        calls[b["tool_use_id"]]["permission"] = permission(e)
+                        call, perm = calls[b["tool_use_id"]], permission(e)
+                        text = _blocks_text(b.get("content"))
+                        call["permission"], call["output"] = perm, text
+                        call["denied"] = text.startswith(_DENIED) or (perm or {}).get("source") == "user_reject"
+                        call["blocked"] = bool(perm and perm["decision"] == "reject" and not call["denied"])
             if e.get("type") != "assistant":
                 continue
             msg = e.get("message") or {}
@@ -268,6 +286,14 @@ def load(path, with_subagents=True):
                 s["context_1m"] = True
         if t == "permission-mode":
             mode(e.get("permissionMode"))
+        if t == "attachment" and not e.get("isSidechain"):
+            a = e.get("attachment") or {}
+            if a.get("type") in ("file", "edited_text_file") and e.get("timestamp"):
+                # A file whose content went into the context: one you @-mentioned, or one changed outside the agent.
+                events.append({"kind": "attachment", "ts": parse_iso(e["timestamp"]),
+                               "path": a.get("filename") or a.get("displayPath"),
+                               "source": "you" if a["type"] == "file" else "harness",
+                               "text": "\n".join(_strings(a.get("content") if a["type"] == "file" else a.get("snippet")))})
         if t not in ("user", "assistant", "system") or not e.get("timestamp"):
             continue
         if t == "user" and not e.get("isSidechain"):
