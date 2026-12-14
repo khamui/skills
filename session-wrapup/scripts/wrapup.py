@@ -426,7 +426,7 @@ def collect(args):
             notes.append(tnote)
     if s.get("cut") and s.get("logged_cost"):
         notes.append("cost is the agent's session total and includes the part after /session-wrapup")
-    pol, sec, seen = _security(s, root, home, base, head, t["start"])
+    pol, sec, seen, rule_of = _security(s, root, home, base, head, t["start"])
     pairs, qstats = analyze.questions(s["events"])
     edits, tests = analyze.edits_and_tests(s["events"])
     kind = category.classify(edits, tests, _home_of(s.get("cwd"), [root] + gitinfo.worktrees(root)), branch)
@@ -444,7 +444,8 @@ def collect(args):
                     "first_prompt": s.get("first_prompt", "")},
         "git": {"base": base, "head": head, "range_source": range_source, "branches": branches or [branch],
                 "files": files, "diffs": diffs,
-                "commits": len(commits), "commits_outside_session": outside,
+                "commits": len(commits), "commit_times": sorted(c["time"] for c in commits),
+                "commits_outside_session": outside,
                 "uncommitted_files": gitinfo.uncommitted(root)},
         "ticket": tk,
         "kind": kind,
@@ -458,6 +459,7 @@ def collect(args):
         "subagents": _subagents(s, cat, root),
         "permissions": analyze.permissions(s),
         "questions": qstats,
+        "timeline": analyze.timeline(s, rule_of),
         "security": sec,
         "policy": pol,
         "notes": notes,
@@ -479,6 +481,10 @@ def collect(args):
         print("labels: none needed")
 
 
+OPENCODE_RESOURCE = {"grep": ("pattern",), "glob": ("pattern",), "webfetch": ("url",), "websearch": ("query",),
+                     "task": ("subagent_type", "agent", "subagent"), "subagent": ("subagent_type", "agent", "subagent")}
+
+
 def _security(s, root, home, base, head, start):
     """(policy at session time, security findings) for one Session."""
     cwd = s.get("cwd") or home or root
@@ -489,12 +495,22 @@ def _security(s, root, home, base, head, start):
         pol = policy.opencode(cwd, home or root, base, start, s.get("recorded_permission"), s.get("agents_used"))
         extra = lambda name: name not in opencode.BUILTIN_TOOLS  # MCP tools are named <server>_<tool>
 
-    def policy_of(ev):
+    agent = (s.get("agents_used") or [None])[0]  # OpenCode: the session's own agent (build when unknown)
+
+    def rule_of(ev):
         inp = ev.get("input") or {}
-        cat = analyze.tool_category(ev.get("name"))
-        target = inp.get("command") if cat == "shell" else (inp.get("file_path") or inp.get("filePath")
-                                                              or inp.get("path"))
-        rule = policy.decide(pol, ev.get("name"), target if isinstance(target, str) else None, cwd)
+        name = ev.get("name")
+        cat = analyze.tool_category(name)
+        if cat == "shell":
+            target = inp.get("command")
+        elif s["agent"] != "claude-code" and name in OPENCODE_RESOURCE:  # what OpenCode checks for these
+            target = next((inp.get(k) for k in OPENCODE_RESOURCE[name] if inp.get(k)), None)
+        else:
+            target = inp.get("file_path") or inp.get("filePath") or inp.get("path")
+        return policy.decide(pol, name, target if isinstance(target, str) else None, cwd, agent=agent)
+
+    def policy_of(ev):
+        rule = rule_of(ev)
         perm = ev.get("permission")
         how = analyze._decision(perm, ev.get("denied"))
         if how == "auto":
@@ -503,7 +519,7 @@ def _security(s, root, home, base, head, start):
 
     sec, seen = leaks.scan(s, gitinfo.added_lines(root, base, head), roots=[cwd, home, root],
                            outbound_extra=extra, policy_of=policy_of)
-    return pol, sec, seen
+    return pol, sec, seen, rule_of
 
 
 # ---------- CLI ----------

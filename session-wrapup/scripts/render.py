@@ -78,16 +78,62 @@ def session_title(r):
     return text or s.get("branch") or s["id"]
 
 
+def clock(r, ts):
+    """HH:MM, or MM-DD HH:MM when the Session spans more than one calendar day."""
+    if not ts:
+        return ""
+    return local_time(ts, "%m-%d %H:%M" if _multi_day(r) else "%H:%M")
+
+
+def _multi_day(r):
+    t = r["session_card"]["timing"]
+    return bool(t["start"]) and local_time(t["start"], "%Y%m%d") != local_time(t["end"], "%Y%m%d")
+
+
+def _modes(perm):
+    return " → ".join(perm.get("modes") or []) or "not recorded"
+
+
+# ---------- actors ----------
+# Model: the LLM deciding and calling tools. Harness: the agent's gate (mode + your rules) that lets each
+# call through, asks you, or blocks it. You.
+
+def actor(who):
+    return '<span class="actor %s">%s</span>' % (who, who)
+
+
+def dot(source):
+    return '<span class="dot %s"></span>' % source
+
+
+# plain words for Question types
+YOU_DID = {"scope": "changed the scope", "requirements": "clarified what it should do",
+           "design": "said how to build it", "context": "gave missing facts", "review": "asked to check a result",
+           "go-ahead": "gave the go-ahead"}
+MODEL_ASKED = {"scope": "about scope", "requirements": "about requirements", "design": "about how to build it",
+               "context": "for facts it lacked", "review": "for a review", "go-ahead": "for the go-ahead"}
+AUTO_WHY = {"classifier": "safety classifier", "mode": "permission mode", "rule": "allow rule",
+            "subcommandResults": "per-command checks", None: "reason not recorded"}
+
+
+# ---------- header ----------
+
 def header(r, labels=None):
-    s, g, t, p, tk = r["session"], r["git"], r["session_card"]["timing"], r["project"], r["ticket"]
-    title = session_title(r)
+    s, g, t, tk, m = r["session"], r["git"], r["session_card"]["timing"], r["ticket"], r["model_card"]
     when = ""
     if t["start"]:
-        same_day = local_time(t["start"], "%Y%m%d") == local_time(t["end"], "%Y%m%d")
-        when = "%s %s–%s" % (local_time(t["start"], "%Y-%m-%d"), local_time(t["start"]),
-                             local_time(t["end"], "%H:%M" if same_day else "%m-%d %H:%M"))
+        when = "%s %s – %s" % (local_time(t["start"], "%Y-%m-%d"), local_time(t["start"]),
+                               local_time(t["end"], "%m-%d %H:%M" if _multi_day(r) else "%H:%M"))
+    if m.get("cost") is None:
+        cost = "cost —"
+    elif m.get("cost_source") == "api-price":
+        cost = "≈ $%.2f models.dev price" % m["cost"]
+    else:
+        cost = "$%.2f" % m["cost"]
     branches = " → ".join(g.get("branches") or [s["branch"] or ""])
-    meta = " · ".join(x for x in (when, branches, "%s..%s" % (g["base"][:7], g["head"][:7])) if x)
+    facts = "".join("<span>%s</span>" % x for x in (
+        e(when), "%s total · <b>%s working</b>" % (fmt_duration(t["total"]), fmt_duration(t["working"])), e(cost),
+        mono(e(branches)), mono(e("%s..%s" % (g["base"][:7], g["head"][:7])), "faint")) if x)
     flags = []
     if s.get("resumed"):
         flags.append("resumed session")
@@ -95,228 +141,435 @@ def header(r, labels=None):
         flags.append("%s uncommitted, not included" % _plural(g["uncommitted_files"], "file"))
     if g.get("commits_outside_session"):
         flags.append("%s outside session" % _plural(len(g["commits_outside_session"]), "commit"))
-    flag_html = "".join('<span class="flag">%s</span>' % e(f) for f in flags)
-    facts = ('<span>stack: %s</span><span>app: %s source files · %s LOC</span><span>tests before: %s</span>'
-             % (e(_stack_line(p)), p["source_files"], fmt_tokens(p["loc"]), e(_tests_line(p))))
     ticket_html = ""
     if tk:
         fetched = local_time(tk["fetched"]) if tk.get("fetched") else "?"
         link = '<a href="%s">#%d</a>' % (e(tk["url"]), tk["number"]) if tk.get("url") else "#%d" % tk["number"]
-        ticket_html = (
-            '<details style="border:1px solid #E2E2DC;border-radius:4px">'
-            '<summary style="padding:3px 6px;font-size:12px;color:#3B3E45">%s %s '
-            '<span class="mono faint" style="font-size:11px">· %s · fetched %s</span></summary>'
-            '<div class="ticket">%s</div></details>'
-            % (mono(link), e(tk["title"]), e(tk["source"]), fetched, e(tk["body"].strip() or "(no description)")))
-    return (
-        '<header><div class="row">%s<h1 style="margin:0;font-size:18px;font-weight:600">%s</h1>%s%s</div>'
-        '<div class="facts mono">%s</div>%s'
-        '<div style="display:flex;gap:8px;align-items:flex-start">'
-        '<span class="mono muted" style="flex:none;font-size:11px;padding-top:2px">prompt</span>'
-        '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
-        '<span style="white-space:pre-wrap">%s</span>%s</div></div></header>'
-        % (kind_badge(r, labels), e(title), mono(e(meta), "muted") .replace('class="mono muted"', 'class="mono muted" style="font-size:12px"'),
-           flag_html, facts, stopped_by(r), e(s["first_prompt"]), ticket_html))
+        ticket_html = ('<details class="tk"><summary>%s %s <span class="mono faint">· %s · fetched %s</span></summary>'
+                       '<div class="ticket">%s</div></details>'
+                       % (mono(link), e(tk["title"]), e(tk["source"]), fetched, e(tk["body"].strip() or "(no description)")))
+    return ('<header><div class="row"><h1>%s</h1>%s%s</div><div class="facts">%s</div>'
+            '<div class="prompt">%s</div>%s%s</header>'
+            % (e(session_title(r)), kind_badge(r, labels), "".join('<span class="flag">%s</span>' % e(f) for f in flags),
+               facts, e(s["first_prompt"]), ticket_html, legend(r)))
 
 
-def dot(source):
-    return '<span class="dot %s" title="%s"></span>' % (source, SOURCE_TITLE[source])
+def legend(r):
+    """One line naming the three actors."""
+    pol, perm = r.get("policy") or {}, r.get("permissions") or {}
+    rules = pol.get("rules") or []
+    n = lambda k: sum(1 for x in rules if x["effect"] == k)
+    version = r["agent_card"].get("version") or ""
+    return ('<div class="legend">%s <span class="mono">%s</span> <span class="muted">decides and calls tools</span>'
+            '<span class="sep">·</span>%s <span class="mono">%s %s</span> <span class="muted">lets each call through, '
+            'asks you, or blocks it · mode %s · your rules: %d deny · %d ask · %d allow</span>'
+            '<span class="sep">·</span>%s <span class="muted">prompts, answers, approves or denies</span></div>'
+            % (actor("model"), e(r["model_card"].get("id") or "unknown"), actor("harness"),
+               e(r["agent_card"]["name"]), e(version), e(_modes(perm)), n("deny"), n("ask"), n("allow"), actor("you")))
 
 
-SOURCE_TITLE = {"model": "the model asked", "harness": "the harness asked or blocked", "you": "you interjected"}
+# ---------- timeline facts ----------
+
+def _tools(r):
+    return [it for t in r.get("timeline") or [] for it in t["items"] if it["kind"] == "tool"]
 
 
-def _modes(perm):
-    return " → ".join(perm.get("modes") or []) or "not recorded"
+def _pairs_by_ts(pairs):
+    return {p["ts"]: p for p in pairs}
 
 
-def stopped_by(r):
-    """Who interrupted the run: the model (questions), the harness (permissions), you (interjections)."""
-    q, perm = r["questions"], r.get("permissions") or {}
+def _ptype(p, by_id):
+    t = (by_id.get(p["id"]) or {}).get("type")
+    return t if t in QUESTION_TYPES else None
+
+
+def _asked_first(r, pairs, ts):
+    """The answered Agent question that started the turn this call ran in, if any (adjacency, no reading)."""
+    turn = None
+    for t in r.get("timeline") or []:
+        if t["ts"] <= ts:
+            turn = t
+    if not turn:
+        return None
+    p = _pairs_by_ts(pairs).get(turn["ts"])
+    return p if p and p["kind"] == "agent_question" else None
+
+
+RULE_SOURCES = {"userSettings": "~/.claude/settings.json", "projectSettings": ".claude/settings.json",
+                "localSettings": ".claude/settings.local.json", "policySettings": "managed settings",
+                "cliArg": "a command-line flag", "session": "a session-only rule"}
+
+
+def reconstructed_note(r):
+    """Rule names come from our copy of the agent's matching, researched against one version: say which, and
+    when the Session ran another (matching changes often, in both directions)."""
+    m = (r.get("policy") or {}).get("matched_as")
+    if not m:
+        return ""
+    note = "reconstructed from %s %s rules" % (m["name"], m["version"])
+    ran = (r.get("session") or {}).get("agent_version")
+    if ran and ran != m["version"]:
+        note += " · session ran %s: may differ" % ran
+    return note
+
+
+def _rule(r, f, item):
+    """Why the harness blocked a call. The rule the policy match names, when it agrees with the settings file the
+    log names (or the log names none); else the log's file with its deny rules, since the log doesn't say which."""
+    src = (item or {}).get("why")
+    match = ((item or {}).get("rule") or (f or {}).get("policy") or "").split(" · allowed:")[0]
+    parts = match.split(" · ")
+    if parts[0] == "deny" and len(parts) >= 3 and (src not in RULE_SOURCES or RULE_SOURCES[src] == parts[2]):
+        via = next((p[len("via "):] for p in parts[3:] if p.startswith("via ")), None)
+        note = reconstructed_note(r)
+        return "your deny rule %s in %s%s%s" % (mono(e(parts[1])), mono(e(parts[2])),
+                                                " · matched %s" % mono(e(via.strip("`"))) if via else "",
+                                                ' <span class="faint">(%s)</span>' % e(note) if note else "")
+    if src in RULE_SOURCES:
+        file = RULE_SOURCES[src]
+        denies = [x["rule"] for x in ((r.get("policy") or {}).get("rules") or [])
+                  if x["effect"] == "deny" and x["source"] == file]
+        return "a deny rule in %s%s" % (mono(e(file)), " (%s)" % ", ".join(mono(e(x)) for x in denies) if denies else "")
+    return e(src or "")
+
+
+def _gate_text(r, item, f=None):
+    """(css, what the harness did, outcome) for one call."""
+    g = (item or {}).get("gate")
+    if g == "blocked":
+        why = _rule(r, f, item)
+        return "stop", "blocked it on its own" + (" · " + why if why else ""), "prevented by the harness"
+    if g == "denied":
+        return "stop", "asked you · you denied", "prevented by you"
+    if g == "approved":
+        return "risk", "asked you · you approved", "you let it through"
+    if g == "auto":
+        return "risk", "let it through on its own (%s)" % e(AUTO_WHY.get(item.get("why"), item.get("why"))), "nobody stopped it"
+    return "", "decision not recorded", "not recorded"
+
+
+# ---------- care boxes ----------
+
+def works_box(r):
+    g, tests = r["git"], r["session_card"]["tests"]
+    edits = [x for x in _tools(r) if x["category"] == "edits" and x["gate"] in ("auto", "approved", None)]
+    lines = []
+    if edits or g["files"]:
+        added, removed = sum(f["added"] for f in g["files"]), sum(f["removed"] for f in g["files"])
+        if edits:
+            lines.append('<div class="line">%s<span>edited %s with its edit tools</span></div>'
+                         % (actor("model"), _plural(len({x["call"] for x in edits}), "file")))
+        lines.append('<div class="line"><span class="actor none">git</span><span>%s <span class="add">+%d</span> '
+                     '<span class="del">−%d</span>, %s <span class="faint">· in the range, merged commits included</span>'
+                     '</span></div>' % (_plural(len(g["files"]), "changed file"), added, removed,
+                                         _plural(g["commits"], "commit")))
+    for key in ("unit", "e2e"):
+        x = tests.get(key)
+        if not x:
+            continue
+        if x.get("total"):
+            ok = x["passed"] == x["total"] and not x.get("exit_code")
+            res = '<span class="tag %s">%d/%d passed</span>' % ("ok" if ok else "bad", x["passed"], x["total"])
+        else:
+            res = ('<span class="tag %s">exit %s</span> <span class="faint">count not parsed</span>'
+                   % ("ok" if x.get("exit_code") == 0 else "bad", x.get("exit_code")))
+        lines.append('<div class="line">%s<span>ran %s tests%s %s <span class="faint">last %s</span></span></div>'
+                     % (actor("model"), "E2E" if key == "e2e" else key, " (%s)" % e(x["runner"]) if x.get("runner") else "",
+                        res, clock(r, x["ts"])))
+    last_test = max((x["ts"] for x in tests.values() if x.get("ts")), default=None)
+    if last_test and edits:
+        after = [x for x in edits if x["ts"] > last_test]
+        lines.append('<div class="line"><span class="tag %s">%s</span></div>'
+                     % ("warn" if after else "ok", "%s after the last test run" % _plural(len(after), "edit")
+                        if after else "no edits after the last test run"))
+    elif last_test and g.get("commit_times"):
+        lines.append('<div class="line"><span class="faint">last test %s · last commit %s · changes made through shell '
+                     'commands (git merge, sed …) have no time</span></div>'
+                     % (clock(r, last_test), clock(r, g["commit_times"][-1])))
+    elif not tests and (edits or g["files"]):
+        lines.append('<div class="line"><span class="tag bad">code changed, no tests run</span></div>')
+    if not lines:
+        lines.append('<div class="line">%s<span class="empty">changed no code and ran no tests</span></div>' % actor("model"))
+    return '<section class="box"><h3>Does it work?</h3>%s</section>' % "".join(lines)
+
+
+STAGE_ORDER = ("attempted", "exposed", "sent", "written", "surface")
+
+
+def _chain(r, pairs, fs, item):
+    """One call: MODEL ran X → HARNESS did Y ⇒ outcome, with the findings it caused (or would have)."""
+    f0 = fs[0]
+    if f0.get("source") == "you":
+        return ('<div class="chain risk"><div class="step">%s<span>%s</span></div>'
+                '<div class="step"><span class="arrow">⇒</span><span><b>%s</b> <span class="faint">· no gate checks '
+                'what you send</span></span></div></div>'
+                % (actor("you"), e(f0["where"]), e(", ".join("%s: %s" % (f["stage"], f["label"]) for f in fs))))
+    css, harness, outcome = _gate_text(r, item, f0)
+    attempted = f0["stage"] == "attempted"
+    q = _asked_first(r, pairs, f0["ts"])
+    asked = "asked you first (%s)" % clock(r, q["ts"]) if q else "did not ask you first"
+    stages = ", ".join("%s: %s" % (f.get("would_be") or f["stage"], f["label"]) for f in fs)
+    sub = ' <span class="faint">· subagent %s</span>' % e(f0["subagent"]) if f0.get("subagent") else ""
+    return ('<div class="chain %s"><div class="step">%s<span>%s %s <span class="faint">· %s</span>%s</span></div>'
+            '<div class="step">%s<span>%s</span></div>'
+            '<div class="step"><span class="arrow">⇒</span><span><b>%s</b> <span class="faint">· %s%s</span></span></div></div>'
+            % (css, actor("model"), "tried to run" if attempted else "ran", mono(e((item or {}).get("call") or f0["where"])),
+               asked, sub, actor("harness"), harness, e(outcome), "would have been " if attempted else "", e(stages)))
+
+
+def _call_findings(r):
+    """{ts: [findings]} for certain findings tied to one call of the main Session or a subagent."""
+    out = {}
+    for f in (r.get("security") or {}).get("findings") or []:
+        if f["level"] == "certain" and f.get("ts") and f["stage"] != "surface":
+            out.setdefault((f["ts"], f.get("subagent")), []).append(f)
+    return out
+
+
+def security_box(r, pairs):
+    sec = r.get("security")
+    if not sec:
+        return ""
+    counts, possible = sec["counts"], sec["possible"]
+    head = " · ".join('<span class="%s">%s <b>%d</b></span>'
+                      % ("hit" if s in ("exposed", "sent", "written") and counts.get(s, 0) - possible.get(s, 0) else "",
+                         s, counts.get(s, 0) - possible.get(s, 0)) for s in STAGE_ORDER)
+    n_possible = sum(possible.values())
+    if n_possible:
+        head += ' <span class="faint">· +%d possible (heuristic), in Details</span>' % n_possible
+    items = {it["ts"]: it for it in _tools(r)}
+    body = "".join(_chain(r, pairs, fs, items.get(ts) if sub is None else None)
+                   for (ts, sub), fs in sorted(_call_findings(r).items(), key=lambda kv: kv[0][0]))
+    risky = [f for f in sec["findings"] if f["stage"] == "surface" and f.get("ts") and f["level"] == "certain"]
+    for f in risky:
+        css, harness, outcome = _gate_text(r, items.get(f["ts"]))
+        body += ('<div class="chain %s"><div class="step">%s<span>ran %s</span></div><div class="step">%s<span>%s</span></div>'
+                 '<div class="step"><span class="arrow">⇒</span><span><b>%s</b> <span class="faint">· surface: %s</span></span></div></div>'
+                 % (css, actor("model"), mono(e(f["where"])), actor("harness"), harness, e(outcome), e(f["label"])))
+    diff = [f for f in sec["findings"] if not f.get("ts") and f["level"] == "certain"]
+    if diff:
+        groups = {}
+        for f in diff:
+            groups.setdefault(f["label"], set()).add(f["where"].split(":")[0].split(" · ")[0])
+        body += ('<div class="chain risk"><div class="step"><span class="arrow">diff</span><span>the git range contains:</span></div>%s'
+                 '<div class="step"><span class="arrow">⇒</span><span><b>no gate checks file contents</b> '
+                 '<span class="faint">· may include commits merged in</span></span></div></div>'
+                 % "".join('<div class="step"><span class="arrow"></span><span>%s <span class="faint">· %s</span></span></div>'
+                           % (e(l), e(", ".join(sorted(os.path.basename(w) for w in ws)))) for l, ws in groups.items()))
+    return ('<section class="box"><h3>Who risked a secret, who prevented it?</h3><div class="stages">%s</div>%s</section>'
+            % (head, body or '<div class="empty">no secret file, command or token touched</div>'))
+
+
+def steering_box(r, pairs, labels):
+    by_id = {l.get("id"): l for l in (labels or {}).get("labels", [])}
+    asked = [p for p in pairs if p["kind"] == "agent_question"]
+    stepped = [p for p in pairs if p["kind"] == "interjection"]
+    dcs = [p for p in pairs if by_id.get(p["id"], {}).get("direction_change")]
+
+    def types(ps, words):
+        c = {}
+        for p in ps:
+            t = _ptype(p, by_id)
+            c[t] = c.get(t, 0) + 1
+        return ", ".join("%s%s" % (words.get(t, "untyped"), " ×%d" % n if n > 1 else "") for t, n in c.items())
+
+    edits = [x["ts"] for x in _tools(r) if x["category"] == "edits"]
+    before = ' <span class="faint">· %d before its first edit</span>' % sum(1 for p in asked if p["ts"] < edits[0]) \
+        if edits else ""
+    plain = ' <span class="faint">· %d plain yes</span>' % r["questions"]["plain_yes"] if r["questions"]["plain_yes"] else ""
+    perm = r.get("permissions") or {}
     if perm.get("recorded"):
-        harness = "harness asked %d · blocked %d" % (perm["asked"], perm["blocked"])
+        rows = perm["rows"]
+        harness = ("blocked the model <b>%s</b> · asked you %s · let %d of %d calls through on its own"
+                   % (_plural(perm["blocked"], "time"), _plural(perm["asked"], "time"),
+                      sum(x["auto"] for x in rows), perm["calls"]))
         if perm["calls"] > perm["recorded"]:
-            harness += " · %s not recorded" % _plural(perm["calls"] - perm["recorded"], "call")
+            harness += " · %d not recorded" % (perm["calls"] - perm["recorded"])
     else:
-        harness = "harness not recorded"
-    return ('<div class="stops"><span class="mono muted">stopped by</span>'
-            '<span>%s model asked %d</span><span>%s %s</span><span>%s you interjected %d</span>'
-            '<span class="mono muted">permission mode: %s</span></div>'
-            % (dot("model"), q["agent_questions"], dot("harness"), e(harness), dot("you"),
-               q["interjections"], e(_modes(perm))))
+        harness = "decisions not recorded in this log"
+    labelled = bool(labels)
+    return ('<section class="box"><h3>Who steered?</h3>'
+            '<div class="line">%s<span>asked you <b>%s</b>%s%s%s</span></div>'
+            '<div class="line">%s<span>stepped in <b>%s</b>%s</span></div>'
+            '<div class="line">%s<span>corrected its approach <b>%s</b></span></div>'
+            '<div class="line">%s<span>%s</span></div></section>'
+            % (actor("model"), _plural(len(asked), "time"), ": " + types(asked, MODEL_ASKED) if asked and labelled else "",
+               before, plain, actor("you"), _plural(len(stepped), "time"),
+               ": " + types(stepped, YOU_DID) if stepped and labelled else "",
+               actor("you"), _plural(len(dcs), "time") if labelled else "— (not labelled)", actor("harness"), harness))
 
 
-# ---------- cards ----------
+# ---------- conversation ----------
 
-def agent_card(r):
-    a = r["agent_card"]
+def conversation(r, pairs, labels):
+    by_id = {l.get("id"): l for l in (labels or {}).get("labels", [])}
+    by_ts = _pairs_by_ts(pairs)
+    findings = {ts: fs for (ts, sub), fs in _call_findings(r).items() if sub is None}
+    turns = r.get("timeline") or []
+    rows, day = [], [None]
+
+    def row(ts, who, html):
+        d = local_time(ts, "%a %Y-%m-%d") if ts else None
+        if _multi_day(r) and d and d != day[0]:
+            rows.append('<div class="day">%s</div>' % d)
+        day[0] = d or day[0]
+        rows.append('<span class="tm">%s</span>%s<div>%s</div>'
+                    % (local_time(ts, "%H:%M") if ts else "", actor(who) if who else "<span></span>", html))
+
+    def work(items):
+        if not items:
+            return
+        calls = [x for x in items if x["kind"] == "tool"]
+        notes = [x for x in items if x["kind"] == "note"]
+        cats, gates = {}, {}
+        for c in calls:
+            cats[c["category"]] = cats.get(c["category"], 0) + 1
+            g = AUTO_WHY.get(c.get("why"), c.get("why")) if c["gate"] == "auto" else "not recorded"
+            gates[g] = gates.get(g, 0) + 1
+        bits = []
+        if calls:
+            bits.append("%s <span class=\"faint\">(%s)</span>" % (_plural(len(calls), "tool call"),
+                                                                  ", ".join("%d %s" % (n, k) for k, n in cats.items())))
+        if notes:
+            bits.append(_plural(len(notes), "progress note"))
+        if any(x["kind"] == "compaction" for x in items):
+            bits.append("context compacted")
+        how = ""
+        if calls and set(gates) == {"not recorded"}:
+            how = " · harness decisions not recorded"
+        elif calls:
+            how = " · harness let %s through: %s" % ("it" if len(calls) == 1 else "all", ", ".join(
+                g if len(gates) == 1 else "%s ×%d" % (g, n) for g, n in gates.items()))
+        inner = []
+        for x in items:
+            t = '<span class="mono faint">%s</span> ' % local_time(x["ts"], "%H:%M")
+            if x["kind"] == "tool":
+                inner.append('<div>%s%s</div>' % (t, mono(e(x["call"]), "faint")))
+            elif x["kind"] == "note":
+                inner.append('<div>%s%s</div>' % (t, e(x["text"])))
+            elif x["kind"] == "compaction":
+                inner.append('<div>%s<span class="faint">harness compacted the context</span></div>' % t)
+        row(items[0]["ts"], "model", '<details><summary>worked: %s<span class="faint">%s</span></summary>'
+                                     '<div class="calls">%s</div></details>' % (", ".join(bits), how, "".join(inner)))
+
+    for i, turn in enumerate(turns):
+        if i == 0:
+            row(turn["ts"], "you", '<span class="you-msg">first prompt</span> <span class="faint">(above)</span>')
+        else:
+            p = by_ts.get(turn["ts"])
+            tag = ""
+            if p:
+                tag = ' <span class="tag">%s · %s</span>' % (
+                    "answered" if p["kind"] == "agent_question" else "stepped in",
+                    YOU_DID.get(_ptype(p, by_id), "untyped") + (" (plain yes)" if p.get("plain_yes") else ""))
+                if by_id.get(p["id"], {}).get("direction_change"):
+                    tag += ' <span class="tag bad">corrected its approach</span>'
+            row(turn["ts"], "you", '<span class="you-msg">“%s”</span>%s' % (e(turn["user"]), tag))
+        items = turn["items"]
+        last = next((x for x in reversed(items) if x["kind"] == "note"), None)
+        seg = []
+        for x in items:
+            if x is last:
+                continue
+            fs = findings.get(x["ts"]) if x["kind"] == "tool" else None
+            if fs:
+                work(seg)
+                seg = []
+                row(x["ts"], None, _chain(r, pairs, fs, x))
+            elif x["kind"] == "tool" and x["gate"] in ("blocked", "denied", "approved"):
+                work(seg)
+                seg = []
+                who, what = {"blocked": ("harness", "blocked"), "denied": ("you", "denied"),
+                             "approved": ("you", "approved")}[x["gate"]]
+                why = ' <span class="faint">· %s</span>' % _rule(r, None, x) if x["gate"] == "blocked" else ""
+                end = turns[i + 1]["ts"] if i + 1 < len(turns) else float("inf")
+                said = next((p for p in pairs if x["gate"] == "denied" and p["kind"] == "interjection" and not p.get("agent")
+                             and x["ts"] <= p["ts"] < end and p["ts"] not in (t["ts"] for t in turns)), None)
+                if said:
+                    why += ' · “%s” <span class="tag">stepped in · %s</span>' % (e(said["user"]), YOU_DID.get(_ptype(said, by_id), "untyped"))
+                row(x["ts"], who, '%s %s%s' % (what, mono(e(x["call"])), why))
+            elif x["kind"] == "question":
+                work(seg)
+                seg = []
+                p = by_ts.get(x["ts"])
+                t = MODEL_ASKED.get(_ptype(p, by_id)) if p else None
+                row(x["ts"], "model", '<b>asked you:</b> “%s”%s' % (e(x["text"]), ' <span class="tag">%s</span>' % t if t else ""))
+                if p:
+                    row(None, "you", '“%s” <span class="tag">answered · %s</span>'
+                        % (e(p["user"]), YOU_DID.get(_ptype(p, by_id), "untyped")))
+            elif x["kind"] == "user_shell":
+                work(seg)
+                seg = []
+                row(x["ts"], "you", "ran %s" % mono(e(x["text"])))
+            else:
+                seg.append(x)
+        work(seg)
+        if last:
+            nxt = by_ts.get(turns[i + 1]["ts"]) if i + 1 < len(turns) else None
+            if nxt and nxt["kind"] == "agent_question":
+                t = MODEL_ASKED.get(_ptype(nxt, by_id))
+                row(last["ts"], "model", '<b>asked you:</b> “%s”%s'
+                    % (e(nxt["agent"]), ' <span class="tag">%s</span>' % t if t else ""))
+            else:
+                row(last["ts"], "model", '<span class="msg">%s</span>' % e(last["text"]))
+    if not rows:
+        return ""
+    return '<section class="sec"><h2>Conversation</h2><div class="tl">%s</div></section>' % "".join(rows)
+
+
+# ---------- details ----------
+
+def agent_model(r):
+    a, m, sc = r["agent_card"], r["model_card"], r["session_card"]
     chips = "".join('<span class="chip %s">%s</span>' % ("on" if c["used"] else "off", e(c["name"]))
-                    for c in a["chips"]) or '<span class="faint" style="font-size:11px">no differing features</span>'
+                    for c in a["chips"]) or '<span class="faint">no differing features</span>'
     instr = " · ".join("%s (%s chars%s)" % (i["file"] if i["scope"] == "project" else "global " + i["file"],
                                              fmt_tokens(i["chars"]), "" if i["scope"] == "project" else ", read now")
                        for i in a["instructions"]) or "none"
-    version = a.get("version") or ""
-    if version and a.get("version_source") == "installed now":
-        version += " (installed now)"
-    return (
-        '<section class="card"><div style="display:flex;justify-content:space-between;align-items:baseline">'
-        '<h2>Agent</h2><span class="faint" style="font-size:11px"><span style="display:inline-block;width:8px;'
-        'height:8px;border-radius:2px;background:#16181D"></span> used</span></div>'
-        '<div class="big">%s %s</div>'
-        '<div style="display:flex;flex-wrap:wrap;gap:4px">%s</div>'
-        '<div class="mono muted" style="font-size:11px">instructions: %s</div></section>'
-        % (e(a["name"]), mono(e(version), "muted").replace(
-            'class="mono muted"', 'class="mono muted" style="font-size:13px;font-weight:400"'),
-           chips, e(instr)))
+    tok, win, peak = m["tokens"], m.get("context_window"), m.get("peak_context") or 0
+    ctx = ("%s / %s · %d%%%s <span class=\"faint\">window: %s</span>"
+           % (fmt_tokens(peak), fmt_tokens(win), round(100 * peak / win), " · above this window" if peak > win else "",
+              e(m.get("context_window_source") or "?")) if win else "%s / ? (window unknown)" % fmt_tokens(peak))
+    c, t = sc["counts"], sc["timing"]
+    version = (a.get("version") or "") + (" (installed now)" if a.get("version_source") == "installed now" else "")
+    return ('<div class="kv"><span>agent</span><span>%s %s · %s</span>'
+            '<span>features only this agent has</span><span class="chips">%s</span>'
+            '<span>instructions</span><span>%s</span>'
+            '<span>model</span><span>%s%s</span><span>peak context</span><span>%s</span>'
+            '<span>tokens in · out · cache read</span><span class="mono">%s · %s · %s</span>'
+            '<span>turns · tool calls · subagents · compactions</span><span class="mono">%d · %d · %d · %d</span>'
+            '<span>waiting for you</span><span class="mono">%s</span></div>'
+            % (e(a["name"]), e(version), mono(e(_modes(r.get("permissions") or {}))), chips, e(instr),
+               e(m.get("id") or "unknown"), " via %s" % e(m["provider_name"]) if m.get("provider_name") else "", ctx,
+               fmt_tokens(tok["input"]), fmt_tokens(tok["output"]), fmt_tokens(tok["cache_read"]) if tok["cache_read"] else "—",
+               c["turns"], c["tool_calls"], c["subagents"], c["compactions"], fmt_duration(t["waiting"])))
 
 
-def model_card(r):
-    m = r["model_card"]
-    tok = m["tokens"]
-    win, peak = m.get("context_window"), m.get("peak_context") or 0
-    if win:
-        pct = round(100 * peak / win)
-        over = ' <span class="del">above this window</span>' if peak > win else ""
-        ctx = ('<div style="display:flex;flex-direction:column;gap:3px"><div style="display:flex;'
-               'justify-content:space-between;font-size:12px"><span class="muted">Peak context</span>%s</div>'
-               '<div class="bar"><div style="width:%d%%;background:#2457C5;border-radius:3px"></div></div>'
-               '<span class="mono faint" style="font-size:11px">window: %s%s</span></div>'
-               % (mono("%s / %s · %d%%" % (fmt_tokens(peak), fmt_tokens(win), pct)), min(100, pct),
-                  e(m.get("context_window_source") or "?"), over))
-    else:
-        ctx = ('<div style="display:flex;justify-content:space-between;font-size:12px"><span class="muted">'
-               'Peak context</span>%s</div>' % mono("%s / ? (window unknown)" % fmt_tokens(peak)))
-    if m.get("cost") is None:
-        cost = "—"
-    elif m.get("cost_source") == "api-price":
-        cost = "≈ $%.2f models.dev price" % m["cost"]
-    else:
-        cost = "$%.2f" % m["cost"]
-    via = (' <span style="font-size:12px;font-weight:400" class="muted">via %s</span>' % e(m["provider_name"])
-           if m.get("provider_name") else "")
-    return (
-        '<section class="card"><h2>Model</h2><div class="big">%s%s</div>%s'
-        '<div class="kv"><span>Tokens in</span>%s<span>Tokens out</span>%s<span>Cache read</span>%s'
-        '<span>Cost</span><span class="mono" style="font-weight:500">%s</span></div></section>'
-        % (e(m.get("id") or "unknown"), via, ctx, mono(fmt_tokens(tok["input"])), mono(fmt_tokens(tok["output"])),
-           mono(fmt_tokens(tok["cache_read"]) if tok["cache_read"] else "—"), e(cost)))
+def project_facts(r):
+    p = r["project"]
+    return ('<div class="kv"><span>stack</span><span>%s</span><span>app</span><span>%s source files · %s LOC</span>'
+            '<span>tests before</span><span>%s</span></div>'
+            % (e(_stack_line(p)), p["source_files"], fmt_tokens(p["loc"]), e(_tests_line(p))))
 
 
-def _test_row(label, x):
-    if x.get("total"):
-        ok = x["passed"] == x["total"] and not x.get("exit_code")
-        val = "%d/%d" % (x["passed"], x["total"])
-    else:
-        ok = x.get("exit_code") == 0
-        val = "exit %s" % x.get("exit_code")
-    return '<span>%s</span>%s' % (e(label), mono(e(val), "add" if ok else "del"))
+def files_block(r):
+    """Files and diffs, collapsed: a long range would bury the rest of Details."""
+    files = r["git"]["files"]
+    if not files:
+        return '<h2>Files</h2><span class="faint">no changes in range</span>'
+    return ('<details class="q"><summary><h2>Files</h2><span class="muted">%s · <span class="add">+%d</span> '
+            '<span class="del">−%d</span> · diffs</span></summary><div class="body" style="white-space:normal">%s%s</div></details>'
+            % (_plural(len(files), "file"), sum(f["added"] for f in files), sum(f["removed"] for f in files),
+               files_table(r), diffs(r)))
 
 
-def session_card(r):
-    sc = r["session_card"]
-    t, c = sc["timing"], sc["counts"]
-    total = t["total"] or 1
-    wpct = round(100 * t["working"] / total)
-    tools = "%d · %d" % (c["turns"], c["tool_calls"])
-    rows = ['<span>Agent working</span>%s' % mono(fmt_duration(t["working"])),
-            '<span class="wrow" style="color:#8A4B00">Waiting for you</span>%s'
-            % mono(fmt_duration(t["waiting"])).replace('class="mono ', 'class="mono wrow '),
-            '<span>Turns · tool calls</span>%s' % mono(tools)]
-    if c["subagents"]:
-        rows.append('<span>Subagents · their tool calls</span>%s'
-                    % mono("%d · %d" % (c["subagents"], c["subagent_tool_calls"])))
-    rows.append('<span>Compactions</span>%s' % mono(c["compactions"]))
-    for key, name in (("unit", "Unit"), ("e2e", "E2E")):
-        x = sc["tests"].get(key)
-        if x:
-            rows.append(_test_row("%s%s" % (name, " (%s)" % x["runner"] if x.get("runner") else ""), x))
-    if not sc["tests"]:
-        rows.append('<span>Tests run</span>%s' % mono("none", "faint"))
-    # Unticking "waiting for you" (CSS only) shows the total without the time the agent waited on you.
-    return (
-        '<section class="card sess"><div style="display:flex;justify-content:space-between;align-items:baseline">'
-        '<h2>Session</h2><label class="wt"><input type="checkbox" checked> waiting for you</label></div>'
-        '<div class="big"><span class="w-on">%s</span><span class="w-off">%s</span> '
-        '<span style="font-size:12px;font-weight:400" class="muted"><span class="w-on">total</span>'
-        '<span class="w-off">total without waiting</span></span></div>'
-        '<div class="bar"><div class="seg-work" style="width:%d%%;background:#16181D"></div>'
-        '<div class="seg-wait" style="width:%d%%;background:#E0A458"></div></div><div class="kv">%s</div></section>'
-        % (fmt_duration(t["total"]), fmt_duration(t["working"]), wpct, 100 - wpct, "".join(rows)))
-
-
-def clock(r, ts):
-    """HH:MM, or MM-DD HH:MM when the Session spans more than one calendar day."""
-    if not ts:
-        return ""
-    t = r["session_card"]["timing"]
-    multi = t["start"] and local_time(t["start"], "%Y%m%d") != local_time(t["end"], "%Y%m%d")
-    return local_time(ts, "%m-%d %H:%M" if multi else "%H:%M")
-
-
-# ---------- questions ----------
-
-def questions(r, pairs, labels):
-    st = r["questions"]
-    by_id = {l.get("id"): l for l in (labels or {}).get("labels", [])}
-    dcs = sum(1 for p in pairs if by_id.get(p["id"], {}).get("direction_change"))
-    labelled = bool(labels)
-    tiles = ('<div class="qstats">'
-             '<div class="tile"><div class="v">%d</div><div class="l">%s agent questions</div>'
-             '<div class="s">%d plain yes, counted not shown</div></div>'
-             '<div class="tile"><div class="v">%d</div><div class="l">%s your interjections</div>'
-             '<div class="s">%d pairs shown below</div></div>'
-             '<div class="tile dc"><div class="v">%s</div><div class="l">direction changes</div>'
-             '<div class="s">%s</div></div></div>'
-             % (st["agent_questions"], dot("model"), st["plain_yes"], st["interjections"], dot("you"), st["shown"],
-                dcs if labelled else "—", "of %d pairs" % len(pairs) if labelled else "not labelled"))
-    items = []
-    for p in sorted(pairs, key=lambda p: p["ts"] or 0):
-        if p.get("plain_yes"):
-            continue
-        lab = by_id.get(p["id"], {})
-        qt = lab.get("type") if lab.get("type") in QUESTION_TYPES else None
-        dc = bool(lab.get("direction_change"))
-        if p["kind"] == "agent_question":
-            head = 'Agent: "%s"' % e(p["agent"])
-            body = '<div><span class="who">you</span> %s</div>' % e(p["user"])
-        else:
-            head = 'You said: "%s"' % e(p["user"])
-            body = ('<div><span class="who">agent</span> %s</div>' % e(p["agent_reply"])
-                    if p.get("agent_reply") else '<div class="faint">no agent reply before the next turn</div>')
-        if dc and lab.get("evidence"):
-            body += '<div class="faint">evidence: “%s”</div>' % e(lab["evidence"])
-        items.append(
-            '<details class="q%s"><summary>%s%s<span style="flex:1;min-width:0">%s</span>%s</summary>'
-            '<div class="body">%s</div></details>'
-            % (" dc" if dc else "", dot(p.get("source") or ("model" if p["kind"] == "agent_question" else "you")),
-               mono(clock(r, p["ts"]), "muted").replace(
-                'class="mono muted"', 'class="mono muted" style="flex:none;font-size:11px"'),
-               head, ('<span class="qtype">%s</span>' % e(qt) if qt else "")
-               + ('<span class="badge">Direction change</span>' if dc else ""), body))
-    return ('<section style="display:flex;flex-direction:column;gap:8px"><h2>Questions</h2>%s%s%s</section>'
-            % (tiles, type_bars(pairs, by_id) if labelled and pairs else "",
-               "".join(items) or '<span class="faint" style="font-size:12px">none</span>'))
-
-
-def type_bars(pairs, by_id):
-    """Question pairs per type, split into what the model asked and what you interjected (incl. plain yes)."""
-    rows = [(t, sum(1 for p in pairs if by_id.get(p["id"], {}).get("type") == t and p.get("kind") == "agent_question"),
-             sum(1 for p in pairs if by_id.get(p["id"], {}).get("type") == t and p.get("kind") != "agent_question"))
-            for t in QUESTION_TYPES]
-    untyped = sum(1 for p in pairs if by_id.get(p["id"], {}).get("type") not in QUESTION_TYPES)
-    top = max([m + y for _, m, y in rows] + [untyped, 1])
-    out = []
-    for t, m, y in rows + ([("untyped", 0, 0)] if untyped else []):
-        total = m + y if t != "untyped" else untyped
-        segs = "".join('<span class="seg %s" style="width:%.1f%%" title="%s: %d %s"></span>'
-                       % (cls, 100.0 * n / top, t, n, what)
-                       for cls, n, what in (("model", m, "the model asked"), ("you", y, "you interjected"),
-                                            ("none", untyped if t == "untyped" else 0, "without a type")) if n)
-        out.append('<div class="tb"><span class="tl">%s</span><span class="track">%s</span>'
-                   '<span class="n"><b>%d</b>%s</span></div>'
-                   % (t, segs, total, ' <span class="faint">%d · %d</span>' % (m, y) if m and y else ""))
-    return ('<div class="types"><div class="legend"><span>by type</span><span>%s model asked</span>'
-            '<span>%s you interjected</span></div>%s</div>' % (dot("model"), dot("you"), "".join(out)))
+def details(r):
+    # files, diffs, permissions and subagents bring their own headings
+    parts = [(None, files_block(r)), (None, permissions(r)), ("Security findings", findings_list(r)),
+             (None, subagents(r)), ("Agent &amp; model", agent_model(r)), ("Project at Base", project_facts(r))]
+    body = "".join('<div class="part">%s%s</div>' % ("<h2>%s</h2>" % h if h else "", x) for h, x in parts if x)
+    return ('<details class="more"><summary>Details · files &amp; diffs, permissions, security findings &amp; policy, '
+            'subagents, agent &amp; model, project</summary><div class="in">%s</div></details>' % body)
 
 
 # ---------- files and diffs ----------
@@ -403,12 +656,6 @@ def permissions(r):
                "".join(rows), det))
 
 
-STAGE_TILES = (("exposed", "exposed", "secrets that entered the model's context"),
-               ("sent", "sent", "secrets in an outbound call"),
-               ("written", "written", "secrets written to a file or committed"),
-               ("surface", "surface changes", "changes that can expose secrets when they run"))
-
-
 def _finding(r, f):
     when = clock(r, f["ts"]) if f.get("ts") else "diff"
     meta = []
@@ -418,7 +665,10 @@ def _finding(r, f):
         meta.append("subagent " + f["subagent"])
     if f.get("seen_ts"):
         meta.append("seen %s" % clock(r, f["seen_ts"]))
-    pol = '<span class="pol">policy: %s</span>' % e(f["policy"]) if f.get("policy") and f["stage"] == "exposed" \
+    if f["stage"] == "attempted":
+        meta.append("%s · would have been %s" % (f.get("gate") or "refused", f.get("would_be") or "?"))
+    pol = '<span class="pol">policy: %s%s</span>' % (e(f["policy"]), " (%s)" % e(reconstructed_note(r))
+                                                      if reconstructed_note(r) else "") if f.get("policy") and f["stage"] in ("exposed", "attempted") \
         and f["rule"] in ("secret-file", "secret-command") else ""
     return ('<div class="fd"><span class="mono muted" style="font-size:11px">%s</span><span class="st %s">%s</span>'
             '<span>%s <strong>%s</strong>%s</span><span class="where mono">%s</span>%s</div>'
@@ -485,42 +735,30 @@ def policy_block(pol):
             'white-space:normal">%s</div></details>' % (e(summary), body))
 
 
-def security(r):
+def findings_list(r):
+    """Every finding (certain and possible), the policy at session time and what was scanned."""
     sec = r.get("security")
     if not sec:
         return ""
-    tiles = []
-    for key, label, sub_ in STAGE_TILES:
-        n, possible = sec["counts"][key], sec["possible"][key]
-        certain = n - possible
-        cls = "" if not certain else ("warn" if key == "surface" else "hit")
-        tiles.append('<div class="tile %s"><div class="v">%d</div><div class="l">%s</div><div class="s">%s%s</div></div>'
-                     % (cls, certain, e(label), e(sub_), " · +%d possible" % possible if possible else ""))
     certain = [f for f in sec["findings"] if f["level"] == "certain"]
     possible = [f for f in sec["findings"] if f["level"] != "certain"]
-    items = ""
-    if certain:
-        items += '<div class="fl">%s</div>' % "".join(_finding(r, f) for f in certain)
+    items = '<div class="fl">%s</div>' % "".join(_finding(r, f) for f in certain) if certain else ""
     if possible:
         items += ('<details class="q"><summary><span class="st possible">possible</span><span>%s from heuristics '
                   '(secret-like assignments, example keys, secret variables): check by hand</span></summary>'
                   '<div class="fl" style="border:none">%s</div></details>'
                   % (_plural(len(possible), "finding"), "".join(_finding(r, f) for f in possible)))
-    if not items:
-        items = '<span class="faint" style="font-size:12px">no findings</span>'
     sc = sec.get("scanned") or {}
-    note = ("Scanned %s, your prompts and attached files, and %s in the range. Matches known secret formats, "
-            "secret files and commands; a secret used without being printed shows only as the file or command. "
-            "No secret value is stored: matches are redacted everywhere in this wrap-up."
+    note = ("Scanned %s (refused ones for what they would have done), your prompts and attached files, and %s in the "
+            "range. Matches known secret formats, secret files and commands; a secret used without being printed shows "
+            "only as the file or command. No secret value is stored: matches are redacted everywhere in this wrap-up."
             % (_plural(sc.get("tool_calls", 0), "tool call"), _plural(sc.get("diff_files", 0), "changed file")))
-    return ('<section class="sec"><div class="row"><h2>Security</h2></div><div class="sstats">%s</div>%s%s'
-            '<span class="faint" style="font-size:11px">%s</span></section>'
-            % ("".join(tiles), items, policy_block(r.get("policy")), e(note)))
-
-
-def left_column(r, pairs, labels):
-    return ('<div style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px">%s%s%s</div>'
-            % (subagents(r), questions(r, pairs, labels), permissions(r)))
+    m = (r.get("policy") or {}).get("matched_as")
+    if m:
+        note += (" Which rule matched a call is %s (see %s); the decision itself and, for Claude Code, the settings "
+                 "file it came from are from the log." % (reconstructed_note(r), m["doc"]))
+    return ('%s%s<span class="faint" style="font-size:11px">%s</span>'
+            % (items or '<span class="faint">no findings</span>', policy_block(r.get("policy")), e(note)))
 
 
 def files_table(r):
@@ -599,9 +837,9 @@ def render(record, pairs, labels):
         tpl = Template(f.read())
     title = "Session wrap-up: " + session_title(record)
     return tpl.safe_substitute(
-        title=e(title), header=header(record, labels), agent_card=agent_card(record), model_card=model_card(record),
-        session_card=session_card(record), security=security(record), questions=left_column(record, pairs, labels),
-        files=files_table(record), diffs=diffs(record), footer=footer(record, labels))
+        title=e(title), header=header(record, labels),
+        care=works_box(record) + security_box(record, pairs) + steering_box(record, pairs, labels),
+        conversation=conversation(record, pairs, labels), details=details(record), footer=footer(record, labels))
 
 
 def render_files(out_dir, name):

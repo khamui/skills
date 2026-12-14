@@ -5,7 +5,9 @@ Stages (most to least direct):
   exposed   a secret (or a file / command that holds one) entered the model's context
   sent      a secret went into an outbound call (web, MCP, curl, git push, ...)
   written   a secret was written into a file or committed
-  surface   a change that can expose secrets when it runs (CI, build, agent config, risky commands)
+  surface   a change that can expose secrets when it runs (CI, build, agent config, risky commands), or a secret
+            file sourced into the shell (its values are then in the environment, not in the model's context)
+  attempted a blocked or denied call that would have reached one of the stages above ("would_be", "gate")
 Levels: "certain" (a known token format, a secret file, a secret command) or "possible" (heuristic).
 """
 import math
@@ -16,7 +18,7 @@ from collections import Counter
 
 from analyze import _call_label, _clip, tool_category
 
-STAGES = ("exposed", "sent", "written", "surface")
+STAGES = ("exposed", "sent", "written", "surface", "attempted")
 
 # ---------- content rules: (id, label, pattern, value group, level) ----------
 
@@ -219,13 +221,22 @@ def _shell_text(cmd):
 READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk",
            "jq", "yq", "cut", "sort", "uniq", "strings", "xxd", "od", "hexdump", "base64", "bat", "nl", "tac", "diff",
            "cmp", "column", "tr", "openssl", "ssh-keygen", "git"}
+SOURCERS = {".", "source"}  # load a file's values into the shell environment without printing them
+_ASSIGNED = re.compile(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", re.M)
 
 
 def _secret_files_in(cmd, cwd):
-    """(secret files a shell command prints, whether it prints nothing else).
+    """(secret files a shell command prints, whether it reads nothing else)."""
+    found, only_secret, _ = _file_reads(cmd, cwd)
+    return found, only_secret
 
-    A file counts when a reading command (cat, grep, sed, ...) names it and it exists on disk, so patterns in
-    code, grep expressions and `ls`/`test` checks are not reads."""
+
+def _file_reads(cmd, cwd):
+    """(secret files a shell command prints, whether it reads nothing else, [(secret file, path)] it sources).
+
+    A file counts when a reading command (cat, grep, sed, ...) or `.`/`source` names it and it exists on disk,
+    so patterns in code, grep expressions and `ls`/`test` checks are not reads. Paths resolve against the
+    directory a `cd` earlier in the command moved to."""
     text = _shell_text(cmd)
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=True)
@@ -233,7 +244,7 @@ def _secret_files_in(cmd, cwd):
         tokens = list(lex)
     except ValueError:
         tokens = text.split()
-    found, other_reads, command = [], False, None
+    found, other_reads, command, sourced = [], False, None, []
     for tok in tokens:
         if re.fullmatch(r"[;&|()<>]+", tok):
             command = None
@@ -243,19 +254,27 @@ def _secret_files_in(cmd, cwd):
                 continue
             command = os.path.basename(tok)
             continue
-        if command not in READERS or tok.startswith("-"):
+        if command == "cd" and not tok.startswith("-"):
+            cwd = os.path.join(cwd or ".", os.path.expanduser(tok))
+            continue
+        if command not in READERS and command not in SOURCERS or tok.startswith("-"):
             continue
         path = os.path.expanduser(tok)
         if not os.path.isabs(path):
             path = os.path.join(cwd or ".", path)
         if not os.path.isfile(path):
             continue
+        if command in SOURCERS:
+            if SECRET_FILE.search("/" + tok.lstrip("/")):
+                sourced.append((tok, path))
+            command = "-"  # only the file is sourced; the rest are its arguments
+            continue
         if SECRET_FILE.search("/" + tok.lstrip("/")):
             if tok not in found:
                 found.append(tok)
         else:
             other_reads = True
-    return found, not other_reads
+    return found, not other_reads, sourced
 
 
 WRITE_KEYS = ("content", "new_string", "newString", "new_source", "patch", "patchText", "diff")
@@ -312,8 +331,13 @@ def _env_values(text):
 class _Scan:
     def __init__(self, roots, outbound_extra):
         self.findings, self.taint, self.roots, self.outbound_extra = {}, {}, roots, outbound_extra
+        self.gate = None  # "blocked" / "denied" while scanning a refused call
+        self.sourced = {}  # variable name -> the secret file it was sourced from (names only, never values)
 
     def add(self, stage, rule, label, level, where, ts, source, tool=None, subagent=None, seen_ts=None, policy=None):
+        would_be = None
+        if self.gate:
+            stage, would_be = "attempted", stage
         key = (stage, rule, label, where, source, subagent)
         f = self.findings.get(key)
         if f:
@@ -322,8 +346,12 @@ class _Scan:
         self.findings[key] = {"stage": stage, "rule": rule, "label": label, "level": level, "where": where,
                               "ts": ts, "source": source, "tool": tool, "subagent": subagent, "count": 1,
                               "seen_ts": seen_ts, "policy": policy}
+        if would_be:
+            self.findings[key].update(would_be=would_be, gate=self.gate)
 
     def remember(self, values, ts, label):
+        if self.gate:  # a refused call put nothing into the context
+            return
         for v in values:
             if len(v) >= 6 and v not in self.taint:
                 self.taint[v] = (ts, label)
@@ -341,9 +369,18 @@ class _Scan:
         return cat == "shell" and bool(OUTBOUND_SHELL.search(_shell_text(inp.get("command") or "")))
 
     def tool(self, ev, subagent=None, policy_of=None):
-        name, inp = ev.get("name") or "?", ev.get("input") or {}
         if ev.get("denied") or ev.get("blocked"):
+            # what the call would have done: same rules, findings land in "attempted"
+            self.gate = "blocked" if ev.get("blocked") else "denied"
+            try:
+                self._tool(dict(ev, output=""), subagent, policy_of)
+            finally:
+                self.gate = None
             return
+        self._tool(ev, subagent, policy_of)
+
+    def _tool(self, ev, subagent=None, policy_of=None):
+        name, inp = ev.get("name") or "?", ev.get("input") or {}
         ts, cat = ev.get("ts"), tool_category(name)
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
         path = _path_of(inp)
@@ -352,10 +389,22 @@ class _Scan:
         output = ev.get("output") or ""
         # exposed: secret files and secret commands
         targets = [path] if cat == "read" and path else []
-        only_secret = True
+        only_secret, names = True, {}
         if cat == "shell":
-            files, only_secret = _secret_files_in(cmd, self.roots[0] if self.roots else None)
+            files, only_secret, sourced = _file_reads(cmd, self.roots[0] if self.roots else None)
             targets += files
+            for tok, full in sourced:
+                self.add("surface", "secret-file-sourced", "secret file loaded into the shell (not shown to the model)",
+                         "certain", "%s · %s" % (name, _short_path(tok, self.roots)), ts, "model", name, subagent,
+                         policy=pol)
+                try:
+                    with open(full, encoding="utf-8", errors="replace") as fh:
+                        names.update((n, tok) for n in _ASSIGNED.findall(fh.read()))
+                except OSError:
+                    pass
+            if not self.gate:
+                self.sourced.update(names)
+            names = dict(self.sourced, **names)
         secret_files = [t for t in targets if t and SECRET_FILE.search("/" + t.lstrip("/"))]
         for t in secret_files:
             self.add("exposed", "secret-file", "secret file read", "certain", "%s · %s" % (name, _short_path(t, self.roots)),
@@ -380,7 +429,12 @@ class _Scan:
             for rid, rlabel, level, value in matches(blob):
                 self.add("sent", rid, rlabel, level, label, ts, "model", name, subagent)
             if cat == "shell":
-                for var in sorted(set(SECRET_VAR.findall(_shell_text(cmd)))):
+                text = _shell_text(cmd)
+                used = set(re.findall(r"\$\{?([A-Za-z_]\w*)", text))  # `${#VAR}` (a length) doesn't match
+                for var in sorted(used & set(names)):
+                    self.add("sent", "sourced-secret", "secret from a sourced file sent", "certain",
+                             "%s · $%s from %s" % (label, var, names[var]), ts, "model", name, subagent)
+                for var in sorted(set(SECRET_VAR.findall(text)) - set(names)):
                     self.add("sent", "secret-variable", "secret variable sent", "possible", "%s · $%s" % (label, var),
                              ts, "model", name, subagent)
         elif cat == "edits":

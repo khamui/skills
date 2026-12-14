@@ -48,6 +48,14 @@ _Avoid_: Approval, tool question
 A tool call the harness refused on its own, without asking the user.
 _Avoid_: Denied (that is the user refusing a Permission prompt)
 
+**Actor**:
+Who did something in a **Session**: the **model** (the LLM deciding and calling tools), the **harness** (the agent's gate: mode, your rules and its classifier, letting each tool call through, asking you, or blocking it) or **you**. Every line of a **Wrap-up** names one.
+_Avoid_: Agent (ambiguous between model and harness), participant
+
+**Turn**:
+One user message in a **Session** and everything the agent did until the next one.
+_Avoid_: Round, step, exchange
+
 **Stop source**:
 Who interrupted a **Session**: the **model** (an **Agent question**), the **harness** (a **Permission prompt** or a **Blocked** call) or **you** (an **Interjection**).
 _Avoid_: Origin, cause
@@ -69,7 +77,7 @@ A place in a **Session** where a secret was handled or could leak, named by rule
 _Avoid_: Leak, alert, issue
 
 **Security stage**:
-How far a **Security finding** got: **Exposed** (the secret entered the model's context), **Sent** (it went into an outbound call), **Written** (into a file or a commit) or **Surface** (a change that can expose secrets when it runs, such as CI, build or agent config).
+How far a **Security finding** got: **Exposed** (the secret entered the model's context), **Sent** (it went into an outbound call), **Written** (into a file or a commit), **Surface** (a change that can expose secrets when it runs, such as CI, build or agent config) or **Attempted** (a call the harness blocked or you denied that would have reached one of the others).
 _Avoid_: Severity, level
 
 **Policy**:

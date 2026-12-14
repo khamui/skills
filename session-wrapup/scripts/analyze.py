@@ -325,6 +325,51 @@ def _decision(perm, denied):
     return "denied" if denied else None
 
 
+def _note(text, n=240):
+    """The first paragraph of an agent message, markdown marks dropped."""
+    para = re.split(r"\n\s*\n", (text or "").strip())[0]
+    return _clip(re.sub(r"[*`#]+", "", para), n)
+
+
+def timeline(session, rule_of=None):
+    """The main Session as turns: each user message with what followed it until the next one.
+
+    Items: note (agent text), tool (call + gate: auto / approved / denied / blocked / None = not recorded,
+    and why; with rule_of, also the rule that governs the call), question (a question dialog or plan approval),
+    compaction, user_shell (your ! command)."""
+    turns = []
+    for ev in session["events"]:
+        k = ev["kind"]
+        if k == "user":
+            turns.append({"ts": ev["ts"], "user": _clip(ev.get("text"), 400), "items": []})
+            continue
+        if not turns:
+            continue
+        items = turns[-1]["items"]
+        if k == "assistant":
+            items.append({"kind": "note", "ts": ev["ts"], "text": _note(ev.get("text"))})
+        elif k == "tool":
+            perm = ev.get("permission") or {}
+            gate = _decision(perm, ev.get("denied"))
+            if ev.get("blocked") and gate is None:
+                gate = "blocked"
+            items.append({"kind": "tool", "ts": ev["ts"], "name": ev.get("name"),
+                          "category": tool_category(ev.get("name")), "call": _call_label(ev.get("name"), ev.get("input")),
+                          "gate": gate, "why": perm.get("reason") if gate == "auto" else
+                          (perm.get("rule_source") or perm.get("category") or perm.get("reason"))})
+            rule = rule_of(ev) if rule_of else None
+            if rule and rule.split(" · ")[0] in ("deny", "ask", "allow"):
+                items[-1]["rule"] = rule
+        elif k == "question":
+            qs = [q["question"] for q in ev.get("questions") or []] or ["plan approval" if ev.get("plan") else "question"]
+            items.append({"kind": "question", "ts": ev["ts"], "text": _clip(" / ".join(qs), 300)})
+        elif k == "compaction":
+            items.append({"kind": "compaction", "ts": ev["ts"]})
+        elif k == "user_shell":
+            items.append({"kind": "user_shell", "ts": ev["ts"], "text": _clip(ev.get("text"), 160)})
+    return turns
+
+
 def permissions(session):
     """Tool calls of the Session and its subagents per tool category, split by who allowed them.
 
