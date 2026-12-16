@@ -170,7 +170,62 @@ def agent_card(r):
            chips, e(instr)))
 
 
-def model_card(r):
+def ctx_str(tokens, win):
+    """`312k · 31%`, or tokens only when the window is unknown."""
+    if tokens is None:
+        return "—"
+    return "%s · %d%%" % (fmt_tokens(tokens), round(100 * tokens / win)) if win else fmt_tokens(tokens)
+
+
+CURVE_W, CURVE_H, CURVE_PAD = 300, 56, 3
+
+
+def context_curve(r, pairs, labels):
+    """Sparkline of the Context size per main-session request (request order, not time)."""
+    m = r["model_card"]
+    c, win = m.get("context") or {}, m.get("context_window")
+    curve = c.get("curve") or []
+    if len(curve) < 2:
+        return ""
+    top = max([win or 0] + [t for _, t in curve]) or 1
+    n, w, h = len(curve), CURVE_W - 2 * CURVE_PAD, CURVE_H - 2 * CURVE_PAD
+
+    def x(i):
+        return CURVE_PAD + w * i / (n - 1)
+
+    def y(t):
+        return CURVE_PAD + h * (1 - t / top)
+
+    parts = []
+    if win:
+        parts.append('<line x1="0" x2="%d" y1="%.1f" y2="%.1f" stroke="#8A8D93" stroke-width=".6" '
+                     'stroke-dasharray="1 2"><title>window %s</title></line>'
+                     % (CURVE_W, y(win), y(win), fmt_tokens(win)))
+    for cp in c.get("compactions") or []:
+        cx = x(max(0, min(n - 1, cp["request"])) - (0.5 if 0 < cp["request"] < n else 0))
+        parts.append('<line x1="%.1f" x2="%.1f" y1="0" y2="%d" stroke="#55585F" stroke-width=".8" '
+                     'stroke-dasharray="3 2"><title>compacted %s %s → %s</title></line>'
+                     % (cx, cx, CURVE_H, clock(r, cp["ts"]), fmt_tokens(cp.get("before")),
+                        fmt_tokens(cp.get("after"))))
+    parts.append('<polyline fill="none" stroke="#2457C5" stroke-width="1.2" stroke-linejoin="round" points="%s"/>'
+                 % " ".join("%.1f,%.1f" % (x(i), y(t)) for i, (_, t) in enumerate(curve)))
+    by_id = {l.get("id"): l for l in (labels or {}).get("labels", [])}
+    for p in pairs:
+        if by_id.get(p["id"], {}).get("direction_change") and p.get("context"):
+            i = p["context"]["request"]
+            parts.append('<circle cx="%.1f" cy="%.1f" r="2.4" fill="#B3261E"><title>direction change %s · %s'
+                         '</title></circle>' % (x(i), y(curve[i][1]), clock(r, p["ts"]), ctx_str(curve[i][1], win)))
+    # Invisible columns, one per request, so hovering anywhere shows that request.
+    step = w / (n - 1)
+    for i, (ts, t) in enumerate(curve):
+        parts.append('<rect x="%.1f" y="0" width="%.2f" height="%d" fill="transparent"><title>request %d · %s · %s'
+                     '</title></rect>' % (x(i) - step / 2, step, CURVE_H, i + 1, clock(r, ts), ctx_str(t, win)))
+    return ('<div style="display:flex;flex-direction:column;gap:2px"><span class="muted" style="font-size:12px">'
+            'Context per request</span><svg class="curve" viewBox="0 0 %d %d" role="img" '
+            'aria-label="Context size per request">%s</svg></div>' % (CURVE_W, CURVE_H, "".join(parts)))
+
+
+def model_card(r, pairs=(), labels=None):
     m = r["model_card"]
     tok = m["tokens"]
     win, peak = m.get("context_window"), m.get("peak_context") or 0
@@ -192,6 +247,11 @@ def model_card(r):
         cost = "≈ $%.2f models.dev price" % m["cost"]
     else:
         cost = "$%.2f" % m["cost"]
+    start = (m.get("context") or {}).get("start")
+    if start is not None:
+        ctx += ('<div style="display:flex;justify-content:space-between;font-size:12px"><span class="muted">'
+                'Starting context</span>%s</div>' % mono(ctx_str(start, win)))
+    ctx += context_curve(r, pairs, labels)
     via = (' <span style="font-size:12px;font-weight:400" class="muted">via %s</span>' % e(m["provider_name"])
            if m.get("provider_name") else "")
     return (
@@ -269,7 +329,12 @@ def questions(r, pairs, labels):
              '<div class="s">%s</div></div></div>'
              % (st["agent_questions"], dot("model"), st["plain_yes"], st["interjections"], dot("you"), st["shown"],
                 dcs if labelled else "—", "of %d pairs" % len(pairs) if labelled else "not labelled"))
+    win = r["model_card"].get("context_window")
     items = []
+    for cp in (r["model_card"].get("context") or {}).get("compactions") or []:
+        items.append((cp["ts"] or 0, '<div class="cmp mono">compacted · %s · %s → %s · %s</div>'
+                      % (e(cp.get("trigger") or "trigger not recorded"), fmt_tokens(cp.get("before")),
+                         fmt_tokens(cp.get("after")), clock(r, cp["ts"]))))
     for p in sorted(pairs, key=lambda p: p["ts"] or 0):
         if p.get("plain_yes"):
             continue
@@ -285,14 +350,18 @@ def questions(r, pairs, labels):
                     if p.get("agent_reply") else '<div class="faint">no agent reply before the next turn</div>')
         if dc and lab.get("evidence"):
             body += '<div class="faint">evidence: “%s”</div>' % e(lab["evidence"])
-        items.append(
+        pc = p.get("context")
+        size = ('<span class="mono faint qctx" title="Context size">%s</span>' % ctx_str(pc["tokens"], win)
+                if pc else "")
+        items.append((p["ts"] or 0,
             '<details class="q%s"><summary>%s%s<span style="flex:1;min-width:0">%s</span>%s</summary>'
             '<div class="body">%s</div></details>'
             % (" dc" if dc else "", dot(p.get("source") or ("model" if p["kind"] == "agent_question" else "you")),
                mono(clock(r, p["ts"]), "muted").replace(
                 'class="mono muted"', 'class="mono muted" style="flex:none;font-size:11px"'),
-               head, ('<span class="qtype">%s</span>' % e(qt) if qt else "")
-               + ('<span class="badge">Direction change</span>' if dc else ""), body))
+               head, size + ('<span class="qtype">%s</span>' % e(qt) if qt else "")
+               + ('<span class="badge">Direction change</span>' if dc else ""), body)))
+    items = [h for _, h in sorted(items, key=lambda x: x[0])]
     return ('<section style="display:flex;flex-direction:column;gap:8px"><h2>Questions</h2>%s%s%s</section>'
             % (tiles, type_bars(pairs, by_id) if labelled and pairs else "",
                "".join(items) or '<span class="faint" style="font-size:12px">none</span>'))
@@ -599,7 +668,7 @@ def render(record, pairs, labels):
         tpl = Template(f.read())
     title = "Session wrap-up: " + session_title(record)
     return tpl.safe_substitute(
-        title=e(title), header=header(record, labels), agent_card=agent_card(record), model_card=model_card(record),
+        title=e(title), header=header(record, labels), agent_card=agent_card(record), model_card=model_card(record, pairs, labels),
         session_card=session_card(record), security=security(record), questions=left_column(record, pairs, labels),
         files=files_table(record), diffs=diffs(record), footer=footer(record, labels))
 

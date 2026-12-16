@@ -308,7 +308,8 @@ def load(path, with_subagents=True):
 
         if t == "system":
             if e.get("subtype") == "compact_boundary":
-                events.append({"kind": "compaction", "ts": ts})
+                trig = (e.get("compactMetadata") or {}).get("trigger")
+                events.append({"kind": "compaction", "ts": ts, "trigger": trig if trig in ("auto", "manual") else None})
             continue
 
         if t == "user":

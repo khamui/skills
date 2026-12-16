@@ -58,7 +58,7 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 
 | Data | Source |
 |---|---|
-| Claude Code sessions | `~/.claude/projects/<cwd with / and . replaced by ->/<uuid>.jsonl`; subagents in `<uuid>/subagents/agent-*.jsonl`. Assistant lines carry `message.model`, `message.usage`, `version`, `gitBranch`, `timestamp`. Compactions = `compact_boundary` events. |
+| Claude Code sessions | `~/.claude/projects/<cwd with / and . replaced by ->/<uuid>.jsonl`; subagents in `<uuid>/subagents/agent-*.jsonl`. Assistant lines carry `message.model`, `message.usage`, `version`, `gitBranch`, `timestamp`. Compactions = `compact_boundary` events. One request spans several assistant lines (one per content block): count it once, by `message.id`. |
 | OpenCode sessions | Only via `opencode session list` / `opencode session export <id>` (JSON). Never parse its storage directly. The adapter reads both export shapes: v1 `{info, parts}` messages and v2 flat messages (`type`, `content`, `model{id, providerID}`, per-message `tokens`/`cost`). An export with no user messages is an error, never a silently empty session. |
 | Agent version | From the log, else `claude --version` / `opencode --version`. |
 | Code changes | `git diff --numstat` / `--name-status` / hunks for `base..head`, always excluding `.session-wrapups/`. |
@@ -104,6 +104,8 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
   2. The agent's model config, read now: Claude Code `model` ending in `[1m]` whose name is part of the logged model id (`.claude/settings.local.json`, `.claude/settings.json`, `~/.claude/settings.json`); OpenCode `provider.<provider>.models.<model>.limit.context` (`opencode.json(c)`, `.opencode/opencode.json(c)`, `~/.config/opencode/opencode.json(c)`, comments allowed).
   3. models.dev, exact provider + model (see Model specs).
   Otherwise "window unknown".
+- **Starting context**: the Context size of the first main-session request (system prompt, tools, instructions and the first prompt), in tokens and, when the window is known, % of it.
+- **Context curve**: an inline SVG sparkline of the Context size of every main-session request, in request order (not time, so waits don't stretch it). A dashed line marks each compaction, a red dot each Direction change, and a top line the window when known. Hover on a point shows request time, tokens and %.
 - Tokens in, out, cache read (main + subagents).
 - Cost, first that applies:
   1. The agent's own figure: Claude Code's last `cost-state` `totalCostUSD` (unless `hasUnknownModelCost`), or the sum of OpenCode's per-message `cost` when above 0.
@@ -126,6 +128,8 @@ Runtime: Python 3.9+ standard library only ([ADR 0001](adr/0001-python-stdlib-ru
 - **Plain yes**: a short pure affirmation (yes / ok / go ahead / sure / yes to all / 👍, ≤ 5 words, no further instruction). Counted, not shown.
 - Each pair has a **source** dot: blue = the model asked (Agent question), aqua = you interjected.
 - Every other pair is a `<details>`. The summary shows the time + the agent quote (or "You said: …"). The expanded view shows the user's answer (for Interjections: the agent's reply in between too).
+- Each shown pair carries its **Context size** in tokens and, when the window is known, % of it (e.g. `312k · 31%`): for an Agent question, the request that produced the question; for an Interjection, the last main-session request before the user's message.
+- A **compaction marker** sits between the pairs it fell between, in time order: `compacted · auto|manual · 182k → 24k · HH:MM`. Before = Context size of the last main-session request before the compaction, after = of the first one after it; a side with no request shows "—". The trigger comes from the log (Claude Code `compact_boundary` `compactMetadata.trigger`; OpenCode compaction part `auto`); otherwise "trigger not recorded".
 - Direction changes get a red left border + badge.
 - Each shown pair carries a grey **Question type** badge.
 

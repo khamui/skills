@@ -1,4 +1,5 @@
 """Derive the Session card, Question pairs and test results from a normalized Session."""
+import bisect
 import re
 
 WRAPUP_CMD = "/session-wrapup"
@@ -71,7 +72,7 @@ def tokens(session):
     main = [e for e in session["events"] if e["kind"] == "request"]
     sub = [r for s in session.get("subagents") or [] for r in s.get("requests", [])]
     allr = main + sub
-    peak = max((r["input"] + r["cache_read"] + r["cache_write"] for r in main), default=0)
+    peak = max((context_size(r) for r in main), default=0)
     return {
         "requests": len(main), "subagent_requests": len(sub),
         "input": sum(r["input"] + r["cache_write"] for r in allr),
@@ -81,6 +82,41 @@ def tokens(session):
         "output": sum(r["output"] for r in allr),
         "peak_context": peak,
     }
+
+
+def context_size(r):
+    """Tokens sent with one request: everything the model saw, cached or not."""
+    return r["input"] + r["cache_read"] + r["cache_write"]
+
+
+def context(session, pairs):
+    """Context size of every main-session request, at each pair and around each compaction.
+
+    Sets pair["context"] = {"tokens", "request"} (index into the curve) from the last request at or
+    before the pair: for an Agent question the request that asked it, for an Interjection the last
+    request before the user's message."""
+    reqs = [e for e in session["events"] if e["kind"] == "request"]
+    curve = [[r["ts"], context_size(r)] for r in reqs]
+    times = [r["ts"] or 0 for r in reqs]
+
+    def last_before(ts, strict=False):
+        i = (bisect.bisect_left if strict else bisect.bisect_right)(times, ts or 0) - 1
+        return i if i >= 0 else None
+
+    for p in pairs:
+        i = last_before(p["ts"])
+        p["context"] = {"tokens": curve[i][1], "request": i} if i is not None else None
+    comps = []
+    for ev in session["events"]:
+        if ev["kind"] != "compaction":
+            continue
+        b = last_before(ev["ts"])
+        a = (b + 1) if b is not None else (0 if reqs else None)
+        comps.append({"ts": ev["ts"], "trigger": ev.get("trigger"),
+                      "before": curve[b][1] if b is not None else None,
+                      "after": curve[a][1] if a is not None and a < len(curve) else None,
+                      "request": a if a is not None else len(curve)})
+    return {"start": curve[0][1] if curve else None, "curve": curve, "compactions": comps}
 
 
 # ---------- questions ----------

@@ -98,6 +98,12 @@ def _tokens(t, cost):
             "cost": cost if cost else None}
 
 
+def _trigger(x):
+    """OpenCode marks a compaction it started on its own with `auto`; one you asked for has auto false."""
+    a = x.get("auto")
+    return None if not isinstance(a, bool) else ("auto" if a else "manual")
+
+
 def _qtext(q):
     return q.get("question") or q.get("header") or ""
 
@@ -198,14 +204,15 @@ def _load_v1(b, messages):
                                      "path": src.get("path") or p.get("filename") or p.get("url"),
                                      "text": ((src.get("text") or {}).get("value") or "")
                                      if isinstance(src.get("text"), dict) else ""})
-            if any(p.get("type") == "compaction" for p in parts):
-                b.events.append({"kind": "compaction", "ts": created})
+            comp = next((p for p in parts if p.get("type") == "compaction"), None)
+            if comp is not None:
+                b.events.append({"kind": "compaction", "ts": created, "trigger": _trigger(comp)})
             continue
         if mi.get("role") != "assistant":
             continue
         b.agent(mi.get("agent"))
         if mi.get("summary") is True or mi.get("mode") == "compaction":
-            b.events.append({"kind": "compaction", "ts": created})
+            b.events.append({"kind": "compaction", "ts": created, "trigger": None})
         if mi.get("modelID"):
             b.models.append((mi.get("providerID"), mi["modelID"]))
         steps = 0
@@ -239,7 +246,7 @@ def _load_v2(b, messages):
             if WRAPUP_SKILL in json.dumps(m):
                 b.mark_wrapup()
         elif t == "compaction":
-            b.events.append({"kind": "compaction", "ts": created})
+            b.events.append({"kind": "compaction", "ts": created, "trigger": _trigger(m)})
         elif t == "agent-switched":
             b.agent(m.get("agent"))
         elif t == "assistant":

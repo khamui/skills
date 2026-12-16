@@ -69,8 +69,9 @@ def claude_log(cwd, branch="T214-claude"):
     assistant(ts(13), "m5", [{"type": "tool_use", "id": "t4", "name": "Edit", "input": {"file_path": "x"}}])
     result(ts(14), "t4", "The user doesn't want to proceed with this tool use. The tool use was rejected. "
                          "To tell you how to proceed, the user said:\nUse the mock server instead.", True)
-    lines.append({"type": "system", "subtype": "compact_boundary", "timestamp": ts(15)})
-    assistant(ts(16), "m6", [{"type": "text", "text": "Shall I commit?"}])
+    lines.append({"type": "system", "subtype": "compact_boundary", "timestamp": ts(15),
+                  "compactMetadata": {"trigger": "auto", "preTokens": 1510}})
+    assistant(ts(16), "m6", [{"type": "text", "text": "Shall I commit?"}], usage=(5, 50, 0, 300))
     user(ts(20), "yes")
     assistant(ts(21), "m7", [{"type": "text", "text": "Committed."}])
     user(ts(30), "Why did you skip the CI job?")
@@ -290,6 +291,20 @@ class ClaudeAdapterTest(unittest.TestCase):
         self.assertEqual((last["user"], last["agent_reply"]),
                          ("Why did you skip the CI job?", "I forgot it, adding now."))
 
+    def test_context_sizes(self):
+        pairs, _ = analyze.questions(self.s["events"])
+        c = analyze.context(self.s, pairs)
+        self.assertEqual((c["start"], len(c["curve"])), (1510, 9))
+        by_user = {p["user"]: p["context"] for p in pairs}
+        # An Agent question: the request that asked it (m1).
+        self.assertEqual(by_user["No. Leave the unit tests and Karma as they are."], {"tokens": 1510, "request": 0})
+        # An Interjection: the last request before it (m5, the denied Edit).
+        self.assertEqual(by_user["Use the mock server instead."], {"tokens": 1510, "request": 5})
+        self.assertEqual(by_user["yes"], {"tokens": 305, "request": 6})  # after the compaction
+        self.assertEqual(c["compactions"], [{"ts": self.s["events"][[e["kind"] for e in self.s["events"]]
+                                                                   .index("compaction")]["ts"],
+                                             "trigger": "auto", "before": 1510, "after": 305, "request": 6}])
+
     def test_subagent_linked_to_agent_call(self):
         sub = self.s["subagents"][0]
         self.assertEqual((sub["name"], sub["description"], sub["model"]),
@@ -474,7 +489,7 @@ class OpenCodeV2Test(unittest.TestCase):
                                                      "options": [{"label": "4300"}]}]},
                             "content": [{"type": "text", "text": 'User has answered: "Which port?"="4300".'}]},
                   "time": {"created": ms + 5000, "completed": ms + 8000}}]},
-            {"type": "compaction", "status": "completed", "time": {"created": ms + 9500}},
+            {"type": "compaction", "status": "completed", "auto": True, "time": {"created": ms + 9500}},
             {"type": "user", "text": "No, keep Karma.", "time": {"created": ms + 60000}},
         ]}
         s = opencode.load(data)
@@ -483,6 +498,7 @@ class OpenCodeV2Test(unittest.TestCase):
         reqs = [e for e in s["events"] if e["kind"] == "request"]
         self.assertEqual((len(reqs), reqs[0]["output"], reqs[0]["cost"]), (1, 25, 0.25))
         self.assertEqual(analyze.counts(s)["compactions"], 1)
+        self.assertEqual([e.get("trigger") for e in s["events"] if e["kind"] == "compaction"], ["auto"])
         self.assertEqual(analyze.test_runs(s["events"])["e2e"]["passed"], 6)
         pairs, st = analyze.questions(s["events"])
         self.assertEqual((st["agent_questions"], st["interjections"]), (1, 1))  # dialog answered, then a new instruction

@@ -12,6 +12,6 @@ Normalized Session:
     question    questions [{question, options}], answers {question: answer},
                 rejected (bool), end_ts
     request     model, input, output, cache_read, cache_write, cost (or None)
-    compaction
+    compaction  trigger ("auto", "manual" or None when the log doesn't say)
   subagents: [{name, model, requests: [request...], tool_calls}]
 """

@@ -56,6 +56,10 @@ _Avoid_: Origin, cause
 The one subject a **Question pair** is mainly about: **Scope** (what to include, leave out or do first), **Requirements** (how the result should behave), **Design** (how to build it), **Context** (facts the agent lacks), **Review** (checking a result) or **Go-ahead** (permission to continue or act). **Permission prompts** are not Question pairs.
 _Avoid_: Question category, question kind
 
+**Context size**:
+The tokens sent with one main-session request: input + cache read + cache write. Subagents have their own context and are not counted.
+_Avoid_: Context (that is a **Question type**), context usage, fill
+
 **Waiting time**:
 Time in a **Session** during which the agent is blocked on the user: between the end of an agent turn and the next user message, and while a question dialog is open.
 _Avoid_: Idle time, user time

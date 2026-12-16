@@ -428,6 +428,7 @@ def collect(args):
         notes.append("cost is the agent's session total and includes the part after /session-wrapup")
     pol, sec, seen = _security(s, root, home, base, head, t["start"])
     pairs, qstats = analyze.questions(s["events"])
+    ctx = analyze.context(s, pairs)
     edits, tests = analyze.edits_and_tests(s["events"])
     kind = category.classify(edits, tests, _home_of(s.get("cwd"), [root] + gitinfo.worktrees(root)), branch)
     card = features.chips(s)
@@ -453,7 +454,7 @@ def collect(args):
                        "version_source": s.get("agent_version_source", "log"), "chips": card["chips"],
                        "features_checked_for": card["checked_version"],
                        "instructions": _instructions(s["agent"], root, base)},
-        "model_card": _model_card(s, cat, tok, root),
+        "model_card": dict(_model_card(s, cat, tok, root), context=ctx),
         "session_card": {"timing": t, "counts": analyze.counts(s), "tests": analyze.test_runs(s["events"])},
         "subagents": _subagents(s, cat, root),
         "permissions": analyze.permissions(s),
