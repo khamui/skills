@@ -5,6 +5,7 @@ Agent skills that work in both [Claude Code](https://code.claude.com) and [OpenC
 | Skill | What it does |
 |---|---|
 | [`session-wrapup`](session-wrapup/) | Turns a finished coding-agent session into a factual HTML wrap-up, for comparing agent + model runs on the same ticket. |
+| [`same-kind-bugs`](same-kind-bugs/) | Takes a known bug, pins down its root cause with you, turns it into a code pattern, and reports every other place it occurs (affected / not affected / unsure), without fixing. |
 
 ## Develop
 
